@@ -1,0 +1,24 @@
+{
+  "num_runs": 100,
+  "master_seed": 20261221,
+  "dispersions": {
+    "pos_xy_std_m": 50.0,
+    "pos_z_std_m": 40.0,
+    "vel_xy_std_m_s": 5.0,
+    "vel_z_std_m_s": 5.0,
+    "att_rp_std_deg": 4.0,
+    "att_yaw_std_deg": 15.0,
+    "omega_std_deg_s": 2.0,
+    "wind_ground_max_m_s": 14.0,
+    "wind_shear_max_m_s_km": 10.0,
+    "gust_prob": 0.35,
+    "gust_max_m_s": 7.0,
+    "dry_mass_rel_std": 0.015,
+    "prop_mass_rel_std": 0.02,
+    "isp_rel_std": 0.01,
+    "tvc_bias_std_deg": 0.25,
+    "aero_cd_rel_std": 0.12,
+    "cp_shift_std_m": 0.6,
+    "density_rel_std": 0.03
+  }
+}
