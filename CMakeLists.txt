@@ -112,6 +112,7 @@ add_library(rocket_sil STATIC
     core/sil_harness/config_loader.cpp
     core/sil_harness/sil_runner.cpp
     core/sil_harness/monte_carlo_engine.cpp
+    core/sil_harness/trade_study_engine.cpp
 )
 target_include_directories(rocket_sil PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/core/sil_harness")
 target_link_libraries(rocket_sil PUBLIC rocket_plant rocket_fsw nlohmann_json_headers PRIVATE project_warnings)

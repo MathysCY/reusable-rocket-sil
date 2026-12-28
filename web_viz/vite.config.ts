@@ -9,7 +9,7 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'demos/*.json'],
+      includeAssets: ['icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'demos/*.json', 'maps/*.jpg'],
       manifest: {
         name: 'Rocket SIL — 6-DoF GNC Control Room',
         short_name: 'Rocket SIL',
@@ -49,7 +49,7 @@ export default defineConfig({
         clientsClaim: true,
         cleanupOutdatedCaches: true,
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
-        globPatterns: ['**/*.{js,css,html,svg,png,json,webmanifest}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,jpg,json,webmanifest}'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//, /^\/ws/],
         runtimeCaching: [
@@ -65,6 +65,25 @@ export default defineConfig({
       },
     }),
   ],
+  build: {
+    chunkSizeWarningLimit: 750,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/three/')) return 'vendor-three';
+          if (
+            id.includes('node_modules/@react-three/') ||
+            id.includes('node_modules/postprocessing') ||
+            id.includes('node_modules/three-stdlib')
+          ) {
+            return 'vendor-r3f';
+          }
+          if (id.includes('node_modules/lucide-react')) return 'vendor-icons';
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     host: '127.0.0.1',
     port: 5173,

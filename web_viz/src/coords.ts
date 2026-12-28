@@ -10,8 +10,15 @@ export const Q_ENU_TO_THREE = new THREE.Quaternion().setFromAxisAngle(
 );
 export const Q_ENU_TO_THREE_INV = Q_ENU_TO_THREE.clone().invert();
 
+const _tmpQ = new THREE.Quaternion();
+
 export function enuToThree(v: Vec3Tuple): THREE.Vector3 {
   return new THREE.Vector3(v[0], v[2], -v[1]);
+}
+
+/** Zero-allocation ENU -> Three.js vector conversion for 60-144 FPS useFrame loops */
+export function enuToThreeInto(v: Vec3Tuple, out: THREE.Vector3): THREE.Vector3 {
+  return out.set(v[0], v[2], -v[1]);
 }
 
 /**
@@ -22,4 +29,10 @@ export function enuToThree(v: Vec3Tuple): THREE.Vector3 {
 export function enuQuatToThree(q: QuatTuple): THREE.Quaternion {
   const qLb = new THREE.Quaternion(q[1], q[2], q[3], q[0]).normalize();
   return Q_ENU_TO_THREE.clone().multiply(qLb).multiply(Q_ENU_TO_THREE_INV).normalize();
+}
+
+/** Zero-allocation Hamilton quaternion ENU -> Three.js conversion for useFrame loops */
+export function enuQuatToThreeInto(q: QuatTuple, out: THREE.Quaternion): THREE.Quaternion {
+  _tmpQ.set(q[1], q[2], q[3], q[0]).normalize();
+  return out.copy(Q_ENU_TO_THREE).multiply(_tmpQ).multiply(Q_ENU_TO_THREE_INV).normalize();
 }

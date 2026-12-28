@@ -10,11 +10,25 @@ struct ScenarioConfig {
     icd::VehicleParams vehicle;
     icd::InitialConditions initial_conditions;
     icd::WindConfig wind;
+    icd::SeaStateConfig sea_state;
     icd::SensorConfig sensors;
     icd::LandingCriteria criteria;
     icd::GuidanceAlgorithm guidance = icd::GuidanceAlgorithm::ZEM_ZEV;
-    double dt_plant_s = 0.0025;  // 400 Hz physics
-    double dt_fsw_s = 0.01;      // 100 Hz Flight Computer
+    icd::BurnProfile burn_profile = icd::BurnProfile::SINGLE_ENGINE;
+    bool offshore_abort_enabled = false;
+    double sched_engine_out_s = -1.0; // Scheduled engine-out time [s] (< 0 = none)
+    int sched_engine_out_idx = 1;     // Engine index to fail (1 = outer +X engine)
+    double sched_fin_jam_s = -1.0;    // Scheduled CRS-16 Grid Fin jam time [s] (< 0 = none)
+    int sched_fin_jam_idx = 0;        // Grid fin index to jam [0..3]
+    double sched_fin_jam_deg = 16.0;  // Jammed deflection angle [deg]
+    double sched_hyd_leak_s = -1.0;   // Scheduled hydraulic leak start time [s] (< 0 = none)
+    double sched_hyd_leak_rate = 14.0;// Hydraulic pressure loss rate [bar/s]
+    double sched_pogo_fault_s = -1.0; // Scheduled POGO accumulator fault start time [s]
+    double sched_imu_fault_s = -1.0;  // Scheduled TMR IMU channel fault time [s]
+    int sched_imu_fault_ch = 1;       // IMU channel to fault [0=A, 1=B, 2=C]
+    int sched_imu_fault_type = 1;     // 1=bias runaway step, 2=frozen bus channel
+    double dt_plant_s = 0.0025;       // 400 Hz physics
+    double dt_fsw_s = 0.01;           // 100 Hz Flight Computer
     double max_sim_time_s = 90.0;
     uint64_t seed = 42;
 };

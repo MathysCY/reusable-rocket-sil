@@ -25,6 +25,8 @@ const MIME_TYPES = {
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
   '.wasm': 'application/wasm',
@@ -124,11 +126,12 @@ const server = http.createServer((req, res) => {
       sendFile(
         res,
         candidate,
-        noCache ? { 'Cache-Control': 'no-cache, no-store, must-revalidate' } : { 'Cache-Control': 'public, max-age=31536000, immutable' }
+        noCache
+          ? { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
+          : { 'Cache-Control': 'public, max-age=31536000, immutable' }
       );
       return;
     }
-    // SPA fallback for client routes (only if no file extension)
     if (!path.extname(pathname)) {
       const idx = path.join(DIST_DIR, 'index.html');
       if (fs.existsSync(idx)) {
@@ -172,10 +175,8 @@ wss.on('connection', (ws) => {
   const startLoop = () => {
     stopLoop();
     running = true;
-    // Allow 3-step pipelining into rocket_cli stdio so browser jitter queue stays full across 2 Hz ECOS solves!
     const intervalMs = speedMult < 0.5 ? Math.round(10 / Math.max(0.2, speedMult)) : 20;
     const ticksPerStep = speedMult < 0.5 ? 1 : Math.max(1, Math.round(2 * speedMult));
-    // Prime 3 initial steps immediately so jitter playout buffer starts smoothly without startup hiccup
     for (let p = 0; p < 3; p++) {
       inFlightSteps++;
       sendToCli({ cmd: 'step', ticks: ticksPerStep });
@@ -263,21 +264,101 @@ wss.on('connection', (ws) => {
         case 'inject_thrust_loss':
           sendToCli({ cmd: 'inject_thrust_loss', loss_fraction: Number(msg.loss_fraction ?? 0.15) });
           break;
+        case 'inject_engine_out':
+          sendToCli({
+            cmd: 'inject_engine_out',
+            engine_index: msg.engine_index !== undefined ? Number(msg.engine_index) : -1,
+          });
+          break;
+        case 'inject_grid_fin_jam':
+          sendToCli({
+            cmd: 'inject_grid_fin_jam',
+            fin_index: msg.fin_index !== undefined ? Number(msg.fin_index) : 0,
+            jam_angle_deg: msg.jam_angle_deg !== undefined ? Number(msg.jam_angle_deg) : 16.0,
+            use_current: Boolean(msg.use_current),
+          });
+          break;
+        case 'inject_hydraulic_leak':
+          sendToCli({
+            cmd: 'inject_hydraulic_leak',
+            leak_rate_bar_s: msg.leak_rate_bar_s !== undefined ? Number(msg.leak_rate_bar_s) : 14.0,
+          });
+          break;
+        case 'inject_tank_pressure_leak':
+          sendToCli({
+            cmd: 'inject_tank_pressure_leak',
+            leak_rate_bar_s: msg.leak_rate_bar_s !== undefined ? Number(msg.leak_rate_bar_s) : 0.25,
+          });
+          break;
+        case 'inject_pogo_fault':
+          sendToCli({
+            cmd: 'inject_pogo_fault',
+            enabled: msg.enabled !== undefined ? Boolean(msg.enabled) : true,
+          });
+          break;
+        case 'inject_imu_fault':
+          sendToCli({
+            cmd: 'inject_imu_fault',
+            channel: msg.channel !== undefined ? Number(msg.channel) : 1,
+            fault_type: msg.fault_type !== undefined ? Number(msg.fault_type) : 1,
+          });
+          break;
+        case 'set_bus_drop':
+          sendToCli({
+            cmd: 'set_bus_drop',
+            prob: msg.prob !== undefined ? Number(msg.prob) : 0.05,
+          });
+          break;
         case 'set_target_pad':
           sendToCli({ cmd: 'set_target_pad', x: Number(msg.x ?? 0), y: Number(msg.y ?? 0) });
           break;
         case 'set_guidance':
           sendToCli({ cmd: 'set_guidance', guidance: msg.guidance || 'lcvx' });
           break;
+        case 'set_burn_profile':
+          sendToCli({ cmd: 'set_burn_profile', burn_profile: msg.burn_profile || '1-eng' });
+          break;
+        case 'set_notch_filter':
+          sendToCli({ cmd: 'set_notch_filter', enabled: Boolean(msg.enabled) });
+          break;
+        case 'run_trade_study':
+          stopLoop();
+          inFlightSteps = 0;
+          sendToCli({
+            ...msg,
+            cmd: 'run_trade_study',
+            profile: msg.profile || 'orbital',
+            guidance: msg.guidance || 'lcvx',
+          });
+          break;
+        case 'replay_trade_cell':
+          stopLoop();
+          inFlightSteps = 0;
+          sendToCli({
+            cmd: 'replay_trade_cell',
+            row: Number(msg.row ?? 0),
+            col: Number(msg.col ?? 0),
+          });
+          break;
         case 'run_mc':
           stopLoop();
           inFlightSteps = 0;
           sendToCli({
+            ...msg,
             cmd: 'run_mc',
             profile: msg.profile || 'orbital',
             guidance: msg.guidance || 'lcvx',
             runs: Number(msg.runs || 100),
             seed: Number(msg.seed || 20261221),
+          });
+          break;
+        case 'replay_mc_run':
+          stopLoop();
+          inFlightSteps = 0;
+          sendToCli({
+            ...msg,
+            cmd: 'replay_mc_run',
+            run_id: Number(msg.run_id ?? 0),
           });
           break;
         case 'compare':

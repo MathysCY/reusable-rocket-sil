@@ -26,8 +26,10 @@
     "cd_axial_base": 0.72,
     "cn_alpha": 2.5,
     "cd_lateral": 1.10,
-    "leg_span_radius_m": 3.2,
-    "leg_touchdown_z_m": -0.8,
+    "leg_span_radius_m": 4.25,
+    "leg_touchdown_z_m": -1.65,
+    "leg_mass_total_kg": 360.0,
+    "leg_max_stroke_m": 0.75,
     "leg_stiffness_n_m": 420000.0,
     "leg_damping_n_s_m": 65000.0,
     "ground_friction_mu": 0.75

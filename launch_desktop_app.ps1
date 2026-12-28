@@ -9,6 +9,19 @@ if (-not (Test-Path $distIdx)) {
     Pop-Location
 }
 
+# Cleanly replace any existing Rocket SIL server already listening on port 8765
+$existing = Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue
+if ($existing) {
+    $pids = $existing | Select-Object -ExpandProperty OwningProcess -Unique
+    Write-Host "Stopping previous Rocket SIL server instance on port 8765..." -ForegroundColor Yellow
+    foreach ($procId in $pids) {
+        if ($procId -gt 0) {
+            Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Start-Sleep -Milliseconds 400
+}
+
 Write-Host "Starting Rocket SIL Unified Server (http://127.0.0.1:8765)..." -ForegroundColor Cyan
 $bridge = Start-Process -FilePath "node" -ArgumentList (Join-Path $root "server\ws_bridge.mjs") -PassThru -NoNewWindow
 Start-Sleep -Milliseconds 700
@@ -30,7 +43,9 @@ if (Test-Path $edge) {
 
 Write-Host "Press Ctrl+C in this window to stop the SIL C++ server." -ForegroundColor DarkGray
 try {
-    Wait-Process -Id $bridge.Id
+    if ($bridge -and -not $bridge.HasExited) {
+        Wait-Process -Id $bridge.Id -ErrorAction SilentlyContinue
+    }
 } finally {
     if ($bridge -and -not $bridge.HasExited) {
         Stop-Process -Id $bridge.Id -Force -ErrorAction SilentlyContinue

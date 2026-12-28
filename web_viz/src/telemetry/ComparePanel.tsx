@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Eye, GitCompareArrows, Play, RefreshCw } from 'lucide-react';
-import { CompareData } from '../types';
+import { CompareData, TelemetryFrame } from '../types';
 
 interface ComparePanelProps {
   compareData: CompareData | null;
@@ -12,6 +12,8 @@ interface ComparePanelProps {
   onLoadFlight: (which: 'lcvx' | 'zemzev') => void;
 }
 
+type CompareMetricTab = 'prop' | 'vz' | 'tvc' | 'g';
+
 export const ComparePanel: React.FC<ComparePanelProps> = ({
   compareData,
   loading,
@@ -21,6 +23,8 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
   onRunCompare,
   onLoadFlight,
 }) => {
+  const [chartTab, setChartTab] = useState<CompareMetricTab>('prop');
+
   if (loading) {
     return (
       <div className="space-y-2.5" aria-busy="true" aria-label="Calcul comparaison A/B">
@@ -44,7 +48,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
           type="button"
           disabled={!wsConnected}
           onClick={onRunCompare}
-          className="mt-3 flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 text-[12px] font-medium text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-45"
+          className="mt-3 flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 text-[12px] font-medium text-accent-fg transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-45"
         >
           <GitCompareArrows size={13} strokeWidth={1.75} aria-hidden="true" />
           <span>Lancer Comparaison A/B</span>
@@ -69,7 +73,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
       label: 'Erreur Pad (m)',
       lcvx: a.pos_error_m.toFixed(2),
       zem: b.pos_error_m.toFixed(2),
-      delta: `${(a.pos_error_m - b.pos_error_m >= 0 ? '+' : '')}${(a.pos_error_m - b.pos_error_m).toFixed(2)}`,
+      delta: `${a.pos_error_m - b.pos_error_m >= 0 ? '+' : ''}${(a.pos_error_m - b.pos_error_m).toFixed(2)}`,
       highlight: a.pos_error_m <= b.pos_error_m ? 'text-status-ok' : 'text-text-secondary',
     },
     {
@@ -83,16 +87,23 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
       label: 'Vz Toucher (m/s)',
       lcvx: a.vz_touchdown_m_s.toFixed(2),
       zem: b.vz_touchdown_m_s.toFixed(2),
-      delta: `${(a.vz_touchdown_m_s - b.vz_touchdown_m_s >= 0 ? '+' : '')}${(
+      delta: `${a.vz_touchdown_m_s - b.vz_touchdown_m_s >= 0 ? '+' : ''}${(
         a.vz_touchdown_m_s - b.vz_touchdown_m_s
       ).toFixed(2)}`,
       highlight: 'text-text-secondary',
     },
     {
+      label: 'Charge Max (g)',
+      lcvx: a.max_g_load.toFixed(2),
+      zem: b.max_g_load.toFixed(2),
+      delta: `${a.max_g_load - b.max_g_load >= 0 ? '+' : ''}${(a.max_g_load - b.max_g_load).toFixed(2)}`,
+      highlight: a.max_g_load <= b.max_g_load ? 'text-status-ok' : 'text-text-secondary',
+    },
+    {
       label: 'Inclinaison (°)',
       lcvx: a.tilt_touchdown_deg.toFixed(2),
       zem: b.tilt_touchdown_deg.toFixed(2),
-      delta: `${(a.tilt_touchdown_deg - b.tilt_touchdown_deg >= 0 ? '+' : '')}${(
+      delta: `${a.tilt_touchdown_deg - b.tilt_touchdown_deg >= 0 ? '+' : ''}${(
         a.tilt_touchdown_deg - b.tilt_touchdown_deg
       ).toFixed(2)}`,
       highlight: 'text-text-secondary',
@@ -101,16 +112,23 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
       label: 'ESKF RMS (m)',
       lcvx: a.eskf_rms_pos_err_m.toFixed(2),
       zem: b.eskf_rms_pos_err_m.toFixed(2),
-      delta: `${(a.eskf_rms_pos_err_m - b.eskf_rms_pos_err_m >= 0 ? '+' : '')}${(
+      delta: `${a.eskf_rms_pos_err_m - b.eskf_rms_pos_err_m >= 0 ? '+' : ''}${(
         a.eskf_rms_pos_err_m - b.eskf_rms_pos_err_m
       ).toFixed(2)}`,
       highlight: 'text-text-secondary',
     },
   ];
 
-  // Mini Propellant SVG comparison
+  // Multi-metric SVG comparison chart
+  const extractMetric = (f: TelemetryFrame): number => {
+    if (chartTab === 'prop') return f.truth.prop;
+    if (chartTab === 'vz') return f.truth.vel[2];
+    if (chartTab === 'tvc') return Math.hypot(f.truth.gimbal_y_deg, f.truth.gimbal_z_deg);
+    return f.truth.g_load;
+  };
+
   const w = 320;
-  const h = 112;
+  const h = 114;
   const padL = 38;
   const padR = 10;
   const padT = 12;
@@ -120,20 +138,38 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
     compareData.lcvx.frames[compareData.lcvx.frames.length - 1]?.t || 1,
     compareData.zemzev.frames[compareData.zemzev.frames.length - 1]?.t || 1
   );
-  const maxProp = compareData.vehicle.initial_propellant_kg;
-  const sx = (t: number) => padL + (t / maxT) * (w - padL - padR);
-  const sy = (p: number) => padT + (1 - p / maxProp) * (h - padT - padB);
 
-  const buildPath = (frames: CompareData['lcvx']['frames']) => {
-    const step = Math.max(1, Math.floor(frames.length / 120));
+  const valsA = compareData.lcvx.frames.map(extractMetric);
+  const valsB = compareData.zemzev.frames.map(extractMetric);
+  const allVals = [...valsA, ...valsB];
+  let minY = chartTab === 'prop' || chartTab === 'tvc' || chartTab === 'g' ? 0 : Math.min(...allVals);
+  let maxY = Math.max(...allVals);
+  if (maxY - minY < 0.5) maxY = minY + 1;
+  maxY += (maxY - minY) * 0.08;
+
+  const sx = (t: number) => padL + (t / maxT) * (w - padL - padR);
+  const sy = (v: number) => padT + (1 - (v - minY) / Math.max(1e-6, maxY - minY)) * (h - padT - padB);
+
+  const buildPath = (frames: TelemetryFrame[], vals: number[]) => {
+    if (frames.length < 2) return '';
+    const step = Math.max(1, Math.floor(frames.length / 130));
     let d = '';
     for (let i = 0; i < frames.length; i += step) {
-      d += (i === 0 ? 'M' : 'L') + `${sx(frames[i].t).toFixed(1)},${sy(frames[i].truth.prop).toFixed(1)} `;
+      d += (i === 0 ? 'M' : 'L') + `${sx(frames[i].t).toFixed(1)},${sy(vals[i]).toFixed(1)} `;
     }
-    const last = frames[frames.length - 1];
-    if (last) d += `L${sx(last.t).toFixed(1)},${sy(last.truth.prop).toFixed(1)}`;
+    const last = frames.length - 1;
+    d += `L${sx(frames[last].t).toFixed(1)},${sy(vals[last]).toFixed(1)}`;
     return d;
   };
+
+  const chartTitle =
+    chartTab === 'prop'
+      ? 'Ergols restants (kg)'
+      : chartTab === 'vz'
+        ? 'Vitesse verticale Vz (m/s)'
+        : chartTab === 'tvc'
+          ? 'Amplitude Cardan |TVC| (°)'
+          : 'Facteur de charge (g)';
 
   return (
     <div className="flex flex-col gap-2.5">
@@ -150,7 +186,7 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
           type="button"
           disabled={!wsConnected}
           onClick={onRunCompare}
-          className="flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-accent px-2.5 text-[11.5px] font-medium text-white transition-colors hover:bg-accent-hover disabled:opacity-45"
+          className="flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-accent px-2.5 text-[11.5px] font-medium text-accent-fg transition-colors hover:bg-accent-hover disabled:opacity-45"
         >
           <RefreshCw size={12} strokeWidth={1.75} aria-hidden="true" />
           <span>Recalculer</span>
@@ -226,31 +262,51 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({
         </table>
       </div>
 
-      {/* Propellant Consumption Comparison Plot */}
+      {/* Selectable Multi-Metric Comparison Chart */}
       <div className="rounded-lg border border-border-default bg-elevated px-2.5 pt-2 pb-1">
-        <div className="mb-1 flex items-center justify-between text-[11px]">
-          <span className="font-medium text-text-secondary">Ergols restants (kg)</span>
-          <div className="flex items-center gap-2.5 font-mono text-[10px]">
-            <span className="text-accent">━ LCvx</span>
-            <span className="text-text-secondary">┄ ZEM/ZEV</span>
+        <div className="mb-1.5 flex items-center justify-between gap-1">
+          <span className="truncate text-[10.5px] font-medium text-text-secondary">{chartTitle}</span>
+          <div className="flex shrink-0 rounded border border-border-default bg-canvas p-0.5 text-[9.5px]">
+            {(
+              [
+                ['prop', 'Ergols'],
+                ['vz', 'Vz'],
+                ['tvc', 'TVC'],
+                ['g', 'G'],
+              ] as Array<[CompareMetricTab, string]>
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setChartTab(k)}
+                className={`h-4.5 rounded px-1.5 font-medium ${
+                  chartTab === k ? 'bg-active text-text-primary' : 'text-text-muted hover:text-text-primary'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
           </div>
         </div>
         <svg viewBox={`0 0 ${w} ${h}`} className="w-full">
           <line x1={padL} y1={padT} x2={w - padR} y2={padT} stroke="var(--border-subtle)" />
           <line x1={padL} y1={h - padB} x2={w - padR} y2={h - padB} stroke="var(--border-default)" />
-          <path d={buildPath(compareData.lcvx.frames)} fill="none" stroke="var(--accent)" strokeWidth="1.6" />
+          <path d={buildPath(compareData.lcvx.frames, valsA)} fill="none" stroke="var(--accent)" strokeWidth="1.6" />
           <path
-            d={buildPath(compareData.zemzev.frames)}
+            d={buildPath(compareData.zemzev.frames, valsB)}
             fill="none"
             stroke="var(--text-secondary)"
             strokeWidth="1.3"
             strokeDasharray="4,3"
           />
-          <text x={padL - 4} y={padT + 4} textAnchor="end" fontSize="8.5" fill="var(--text-muted)" className="font-mono">
-            {maxProp.toFixed(0)}
+          <text x={padL - 4} y={padT + 4} textAnchor="end" fontSize="8" fill="var(--text-muted)" className="font-mono">
+            {Math.abs(maxY) >= 100 ? maxY.toFixed(0) : maxY.toFixed(1)}
           </text>
-          <text x={padL - 4} y={h - padB} textAnchor="end" fontSize="8.5" fill="var(--text-muted)" className="font-mono">
-            0
+          <text x={padL - 4} y={h - padB} textAnchor="end" fontSize="8" fill="var(--text-muted)" className="font-mono">
+            {Math.abs(minY) >= 100 ? minY.toFixed(0) : minY.toFixed(1)}
+          </text>
+          <text x={padL} y={h - 4} textAnchor="start" fontSize="8" fill="var(--accent)" className="font-mono">
+            ━ LCvx · ┄ ZEM
           </text>
           <text x={w - padR} y={h - 4} textAnchor="end" fontSize="8" fill="var(--text-muted)" className="font-mono">
             {maxT.toFixed(1)}s

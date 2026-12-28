@@ -14,15 +14,19 @@ import {
   Flame,
   GitCompareArrows,
   Grid,
+  Grid3X3,
+  HelpCircle,
   Maximize2,
   Minimize2,
   Moon,
   PanelLeft,
   PanelRight,
   Pause,
+  PictureInPicture2,
   Play,
   Radar,
   Radio,
+  Repeat,
   RotateCcw,
   Settings,
   SlidersHorizontal,
@@ -30,12 +34,14 @@ import {
   Sunset,
   Target,
   TrendingDown,
+  Tv,
   Video,
   Volume2,
   VolumeX,
   Wind,
   Wrench,
   X,
+  ZapOff,
 } from 'lucide-react';
 import {
   CameraMode,
@@ -49,21 +55,33 @@ import {
   QualityPreset,
   SkyPreset,
   TelemetryFrame,
+  TradeStudyData,
+  UiMode,
   Vec3Tuple,
   VehicleMeta,
 } from './types';
-import { BUILTIN_PROFILES, DEFAULT_MISSION, missionToWsPayload } from './state/missionProfiles';
+import {
+  BUILTIN_PROFILES,
+  DEFAULT_MISSION,
+  missionToWsPayload,
+  normalizeMissionProfile,
+} from './state/missionProfiles';
 import { useAppPreferences } from './state/useAppPreferences';
 import { PlaybackEngineState, RocketScene } from './scene/RocketScene';
 import { TelemetryPlots } from './telemetry/TelemetryPlots';
+import { TacticalRadar } from './telemetry/TacticalRadar';
+import { AdvancedAnalytics } from './telemetry/AdvancedAnalytics';
+import { TradeStudyPanel } from './telemetry/TradeStudyPanel';
 import { GlideSlopeChart } from './telemetry/GlideSlopeChart';
+import { PhaseSpaceAndLegs } from './telemetry/PhaseSpaceAndLegs';
 import { QualificationCard } from './telemetry/QualificationCard';
 import { MonteCarloPanel } from './telemetry/MonteCarloPanel';
 import { ComparePanel } from './telemetry/ComparePanel';
 import { FlightInstruments } from './components/FlightInstruments';
 import { MissionTimeline } from './components/MissionTimeline';
+import { WebcastHud } from './components/WebcastHud';
 import { CommandItem, CommandPalette } from './components/CommandPalette';
-import { MissionStudioModal } from './components/MissionStudioModal';
+import { MissionStudioModal, StudioTab } from './components/MissionStudioModal';
 import { SettingsModal } from './components/SettingsModal';
 import { InstallModal } from './components/InstallModal';
 import { RocketAudioEngine } from './utils/audioEngine';
@@ -83,21 +101,39 @@ interface BeforeInstallPromptEvent extends Event {
 const DEFAULT_VEHICLE: VehicleMeta = {
   name: 'orbital_booster',
   dry_mass_kg: 25000,
-  initial_propellant_kg: 7500,
+  initial_propellant_kg: 9200,
+  propellant_capacity_kg: 14000,
   height_m: 42,
   diameter_m: 3.7,
-  leg_span_radius_m: 5.5,
-  leg_touchdown_z_m: -1.2,
+  num_engines: 9,
+  has_grid_fins: true,
+  tvc_max_angle_deg: 8,
+  leg_span_radius_m: 7.8,
+  leg_touchdown_z_m: -3.0,
+  leg_crush_force_n: 360000,
+  leg_max_stroke_m: 1.05,
   max_thrust_vac_n: 850000,
   min_throttle: 0.45,
   isp_vac_s: 311,
   isp_sl_s: 282,
 };
 
-const FDIR_GNSS = 1 << 0;
-const FDIR_TILT = 1 << 1;
-const FDIR_FUEL = 1 << 2;
-const FDIR_LCVX = 1 << 3;
+const FDIR_FLAGS: Array<{ bit: number; label: string; tone: 'warn' | 'danger' | 'accent' }> = [
+  { bit: 1 << 0, label: 'GNSS LOST', tone: 'warn' },
+  { bit: 1 << 1, label: 'HIGH TILT', tone: 'danger' },
+  { bit: 1 << 2, label: 'LOW PROP', tone: 'warn' },
+  { bit: 1 << 3, label: 'LCVX FB', tone: 'accent' },
+  { bit: 1 << 4, label: 'RADAR LOST', tone: 'warn' },
+  { bit: 1 << 5, label: 'THRUST DEG', tone: 'warn' },
+  { bit: 1 << 6, label: 'ENGINE-OUT', tone: 'danger' },
+  { bit: 1 << 7, label: 'ESKF NIS', tone: 'warn' },
+  { bit: 1 << 8, label: 'OFFSHORE', tone: 'danger' },
+  { bit: 1 << 9, label: 'THERMAL WARN', tone: 'warn' },
+  { bit: 1 << 10, label: 'FLEX HIGH', tone: 'warn' },
+  { bit: 1 << 11, label: 'IMU TMR FAULT', tone: 'warn' },
+  { bit: 1 << 12, label: 'FTCS FIN JAM', tone: 'warn' },
+  { bit: 1 << 13, label: 'HYD LOW', tone: 'danger' },
+];
 
 function nowClock(): string {
   return new Date().toTimeString().slice(0, 8);
@@ -105,7 +141,7 @@ function nowClock(): string {
 
 function findShowcaseFrameIndex(frames: TelemetryFrame[]): number {
   if (frames.length < 10) return 0;
-  const idx = frames.findIndex((f) => f.truth.throttle > 0.3 && f.truth.agl < 170 && f.truth.agl > 35);
+  const idx = frames.findIndex((f) => f.truth.throttle > 0.3 && f.truth.agl < 220 && f.truth.agl > 45);
   return idx >= 0 ? idx : Math.floor(frames.length * 0.65);
 }
 
@@ -121,9 +157,14 @@ export const App: React.FC = () => {
 
   const wsRef = useRef<WebSocket | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const renderNowRef = useRef<(() => void) | undefined>(undefined);
   const audioRef = useRef<RocketAudioEngine | null>(null);
   const recorderRef = useRef<CanvasVideoRecorder | null>(null);
   const eventCounterRef = useRef(1);
+
+  // Refs avoiding WS teardown / stale closures
+  const hudRefreshHzRef = useRef<number>(prefs.sil.hudRefreshHz);
+  const isReplayRef = useRef<boolean>(false);
 
   // Zero-rerender 60-144 FPS WebGL animation refs
   const smoothFrameRef = useRef<TelemetryFrame | null>(null);
@@ -141,8 +182,9 @@ export const App: React.FC = () => {
     liveEnded: false,
   });
 
-  const handleCanvasReady = useCallback((el: HTMLCanvasElement) => {
+  const handleCanvasReady = useCallback((el: HTMLCanvasElement, renderNow: () => void) => {
     canvasRef.current = el;
+    renderNowRef.current = renderNow;
   }, []);
 
   // Connection & PWA state
@@ -151,9 +193,12 @@ export const App: React.FC = () => {
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isStandalone, setIsStandalone] = useState(false);
 
+  // Dual UI Mode: Engineer GNC Control Room by default on open, optional switch to Webcast SpaceX
+  const [uiMode, setUiMode] = useState<UiMode>('engineer');
+
   // Mission & Simulation State
   const [mission, setMission] = useState<MissionProfile>(DEFAULT_MISSION);
-  const [speed, setSpeed] = useState(1.0);
+  const [speed, setSpeed] = useState<number>(prefs.simulation.defaultSpeed);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isReplay, setIsReplay] = useState(false);
   const [vehicle, setVehicle] = useState<VehicleMeta>(DEFAULT_VEHICLE);
@@ -164,32 +209,43 @@ export const App: React.FC = () => {
   const [outcome, setOutcome] = useState<FlightOutcome | null>(null);
 
   // 3D Viewport Visual Settings
-  const [cameraMode, setCameraMode] = useState<CameraMode>('track');
-  const [site, setSite] = useState<LandingSite>('asds');
-  const [sky, setSky] = useState<SkyPreset>('golden');
-  const [quality, setQuality] = useState<QualityPreset>('cinema');
+  const [cameraMode, setCameraMode] = useState<CameraMode>(prefs.simulation.defaultCamera);
+  const [padZoom, setPadZoom] = useState(1.0);
+  const [pipEnabled, setPipEnabled] = useState(false);
+  const [pipCameraMode, setPipCameraMode] = useState<Exclude<CameraMode, 'director' | 'free'>>('onboard');
+  const [notchEnabled, setNotchEnabled] = useState(true);
+  const [site, setSite] = useState<LandingSite>(DEFAULT_MISSION.site);
+  const [sky, setSky] = useState<SkyPreset>(prefs.simulation.defaultSky);
+  const [quality, setQuality] = useState<QualityPreset>(prefs.simulation.defaultQuality);
   const [showEngineering, setShowEngineering] = useState(false);
   const [showGhostEskf, setShowGhostEskf] = useState(false);
   const [showVectors, setShowVectors] = useState(false);
   const [showMcBundle, setShowMcBundle] = useState(false);
 
-  // Panels, Modals & FPS
+  // Panels, Modals, Startup Prompt & Diagnostics
+  const [showWelcomeCta, setShowWelcomeCta] = useState<boolean>(prefs.simulation.showStartupPrompt);
+  const [studioInitialTab, setStudioInitialTab] = useState<StudioTab>('profiles');
+  const [gpuRenderer, setGpuRenderer] = useState<string>('');
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [mobileLeftOpen, setMobileLeftOpen] = useState(false);
   const [mobileRightOpen, setMobileRightOpen] = useState(false);
   const [cinemaMode, setCinemaMode] = useState(false);
-  const [rightTab, setRightTab] = useState<'telemetry' | 'profile' | 'montecarlo' | 'compare'>('telemetry');
+  const [rightTab, setRightTab] = useState<'telemetry' | 'profile' | 'montecarlo' | 'compare' | 'trade'>('telemetry');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [fpsStats, setFpsStats] = useState<{ fps: number; ms: number }>({ fps: 60, ms: 16.6 });
 
   // Audio & Capture
   const [audioOn, setAudioOn] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [recElapsedS, setRecElapsedS] = useState(0);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   // Monte-Carlo, Compare, Errors, Logs
   const [mcData, setMcData] = useState<MonteCarloData | null>(null);
@@ -201,14 +257,25 @@ export const App: React.FC = () => {
   const [showCompareOverlay, setShowCompareOverlay] = useState(true);
   const [compareActiveSide, setCompareActiveSide] = useState<'lcvx' | 'zemzev'>('lcvx');
 
+  const [tradeData, setTradeData] = useState<TradeStudyData | null>(null);
+  const [tradeLoading, setTradeLoading] = useState(false);
+
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [eventLog, setEventLog] = useState<EventEntry[]>([
-    { id: 0, timeLabel: nowClock(), level: 'info', text: 'Control Room SIL v3 initialisé.' },
+    { id: 0, timeLabel: nowClock(), level: 'info', text: 'Control Room SIL v4 (6-DoF · 1-3-1 · ASDS) prêt.' },
   ]);
+
+  useEffect(() => {
+    hudRefreshHzRef.current = prefs.sil.hudRefreshHz;
+  }, [prefs.sil.hudRefreshHz]);
+
+  useEffect(() => {
+    isReplayRef.current = isReplay;
+  }, [isReplay]);
 
   const pushEvent = useCallback((text: string, level: EventEntry['level'] = 'info', simTime?: number) => {
     const id = eventCounterRef.current++;
-    setEventLog((prev) => [{ id, timeLabel: nowClock(), simTime, level, text }, ...prev].slice(0, 16));
+    setEventLog((prev) => [{ id, timeLabel: nowClock(), simTime, level, text }, ...prev].slice(0, 18));
   }, []);
 
   const handleFpsSample = useCallback((fps: number, ms: number) => {
@@ -218,11 +285,38 @@ export const App: React.FC = () => {
   // Init audio & recorder
   useEffect(() => {
     audioRef.current = new RocketAudioEngine();
+    audioRef.current.setVolume(prefs.audioVolume / 100);
+    audioRef.current.setMix(
+      prefs.audioMix.engine / 100,
+      prefs.audioMix.aero / 100,
+      prefs.audioMix.rcs / 100
+    );
     recorderRef.current = new CanvasVideoRecorder();
     return () => {
       audioRef.current?.dispose();
       recorderRef.current?.stop();
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Live audio volume & 3-channel mix sync
+  useEffect(() => {
+    audioRef.current?.setVolume(prefs.audioVolume / 100);
+    audioRef.current?.setMix(
+      prefs.audioMix.engine / 100,
+      prefs.audioMix.aero / 100,
+      prefs.audioMix.rcs / 100
+    );
+  }, [prefs.audioVolume, prefs.audioMix.engine, prefs.audioMix.aero, prefs.audioMix.rcs]);
+
+  // Keep landing site & notch filter aligned with mission profile
+  const updateMissionProfile = useCallback((next: MissionProfile) => {
+    const norm = normalizeMissionProfile(next);
+    setMission(norm);
+    setNotchEnabled(norm.enableNotchFilter ?? true);
+    const nextSite: LandingSite = norm.hop ? 'lz1' : norm.site;
+    setSite(nextSite);
   }, []);
 
   // PWA install prompt & standalone detection
@@ -277,13 +371,18 @@ export const App: React.FC = () => {
       if (!bundle.frames || bundle.frames.length === 0) return;
       setVehicle(bundle.vehicle);
       setTargetPad(bundle.target_pad || [0, 0, 0]);
+      if (bundle.vehicle.name === 'vtvl_hopper') {
+        setSite('lz1');
+      } else {
+        setSite('asds');
+      }
       setReplayFrames(bundle.frames);
       setOutcome(bundle.outcome || null);
       setIsReplay(true);
       const startIdx = startPausedAtShowcase ? findShowcaseFrameIndex(bundle.frames) : 0;
       setReplayPosition(bundle.frames, startIdx, !startPausedAtShowcase);
       pushEvent(
-        `${label} chargé (${bundle.frames.length} frames${
+        `${label} chargé (${bundle.frames.length} trames${
           bundle.outcome ? `, err=${bundle.outcome.pos_error_m.toFixed(2)} m` : ''
         })`,
         'ok'
@@ -298,12 +397,12 @@ export const App: React.FC = () => {
         orbital_lcvx: {
           api: '/api/latest-flight',
           staticPath: '/demos/flight_orbital_lcvx.json',
-          label: 'Démo Orbital LCvx',
+          label: 'Démo Orbital 1-3-1 LCvx',
         },
         hopper_hop: {
           api: '/api/demo/flight_hopper_hop.json',
           staticPath: '/demos/flight_hopper_hop.json',
-          label: 'Démo Hopper 500 m',
+          label: 'Démo Hopper 600 m',
         },
         mc_100: {
           api: '/api/latest-mc',
@@ -329,19 +428,21 @@ export const App: React.FC = () => {
           setMcData(data as MonteCarloData);
           if (!initial) {
             setShowMcBundle(true);
+            setUiMode('engineer');
             setRightTab('montecarlo');
             pushEvent(`Campagne Monte-Carlo (${data.summary.total_runs}×) chargée.`, 'ok');
           }
         } else {
-          if (demoKey === 'orbital_lcvx') setMission({ ...BUILTIN_PROFILES[0] });
-          else if (demoKey === 'hopper_hop') setMission({ ...BUILTIN_PROFILES[5] });
+          if (!initial) setShowWelcomeCta(false);
+          if (demoKey === 'orbital_lcvx') updateMissionProfile({ ...BUILTIN_PROFILES[1] });
+          else if (demoKey === 'hopper_hop') updateMissionProfile({ ...BUILTIN_PROFILES[7] });
           loadFlightBundle(data as FlightBundle, map.label, initial);
         }
       } catch {
         if (!initial) setErrorBanner(`Impossible de charger ${map.label}.`);
       }
     },
-    [loadFlightBundle, pushEvent]
+    [loadFlightBundle, pushEvent, updateMissionProfile]
   );
 
   useEffect(() => {
@@ -349,7 +450,7 @@ export const App: React.FC = () => {
     void loadDemo('mc_100', true);
   }, [loadDemo]);
 
-  // WebSocket bridge to SIL C++20
+  // WebSocket bridge to SIL C++20 (NOTE: hudRefreshHz is read from ref so changing HUD Hz NEVER kills the flight!)
   useEffect(() => {
     let closedByCleanup = false;
     let ws: WebSocket;
@@ -371,9 +472,13 @@ export const App: React.FC = () => {
     ws.onclose = () => {
       if (closedByCleanup) return;
       setWsConnected(false);
-      setIsPlaying((prev) => (isReplay ? prev : false));
+      if (!isReplayRef.current) {
+        playbackRef.current.isPlaying = false;
+        setIsPlaying(false);
+      }
       setMcLoading(false);
       setCompareLoading(false);
+      setTradeLoading(false);
     };
 
     ws.onerror = () => {};
@@ -411,7 +516,7 @@ export const App: React.FC = () => {
           if (!smoothFrameRef.current) smoothFrameRef.current = fr;
           liveHistoryRef.current.push(fr);
 
-          const hudMs = Math.max(45, 1000 / Math.max(4, prefs.sil.hudRefreshHz));
+          const hudMs = Math.max(45, 1000 / Math.max(4, hudRefreshHzRef.current));
           if (!msg.active || liveHistoryRef.current.length === 1 || now - lastLiveHudFlushRef.current >= hudMs) {
             lastLiveHudFlushRef.current = now;
             setHistory([...liveHistoryRef.current]);
@@ -419,8 +524,15 @@ export const App: React.FC = () => {
 
           if (!msg.active) {
             pb.liveEnded = true;
-            pb.isPlaying = false;
-            setIsPlaying(false);
+            const recorded = [...liveHistoryRef.current];
+            if (recorded.length > 0) {
+              setReplayFrames(recorded);
+              setIsReplay(true);
+              setReplayPosition(recorded, recorded.length - 1, false);
+            } else {
+              pb.isPlaying = false;
+              setIsPlaying(false);
+            }
             if (msg.outcome) {
               setOutcome(msg.outcome);
               pushEvent(
@@ -440,6 +552,25 @@ export const App: React.FC = () => {
               `Pad Divert -> [${msg.target_pad[0].toFixed(0)}, ${msg.target_pad[1].toFixed(0)}] m (replan LCvx)`,
               'warn'
             );
+          } else if (msg.msg === 'engine_out_injected') {
+            pushEvent(`Panne moteur externe #${msg.engine_index ?? 1} injectée !`, 'danger');
+          } else if (msg.msg === 'grid_fin_jam_injected') {
+            pushEvent(
+              `CRS-16 : Grid Fin #${msg.fin_index ?? 0} grippée à ${(msg.jam_angle_deg ?? 15).toFixed(0)}° !`,
+              'danger'
+            );
+          } else if (msg.msg === 'hydraulic_leak_injected') {
+            pushEvent(`Fuite hydraulique injectée (-${(msg.leak_rate_bar_s ?? 16).toFixed(0)} bar/s) !`, 'danger');
+          } else if (msg.msg === 'pogo_fault_injected') {
+            pushEvent(`Instabilité longitudinale POGO (15 Hz) injectée !`, 'warn');
+          } else if (msg.msg === 'imu_fault_injected') {
+            const chLabel = ['A', 'B', 'C'][Number(msg.channel ?? 1)] ?? 'B';
+            pushEvent(
+              `TMR : Panne IMU-${chLabel} injectée — Voteur Médian actif (<20 ms) !`,
+              'warn'
+            );
+          } else if (msg.msg === 'notch_filter_switched') {
+            pushEvent(`Filtre Biquad Notch anti-flexion : ${msg.enabled ? 'ACTIVÉ' : 'COUPÉ'}.`, 'info');
           } else {
             pushEvent(`Événement SIL : ${msg.msg}`, 'warn');
           }
@@ -454,6 +585,12 @@ export const App: React.FC = () => {
             `Monte-Carlo ${s.total_runs}× : ${s.success_rate_pct.toFixed(1)}% succès (CEP95 ${s.cep95_m.toFixed(2)} m)`,
             'ok'
           );
+        } else if (msg.type === 'mc_run_replay') {
+          const bundle = (msg.bundle || msg.data) as FlightBundle;
+          if (bundle?.frames?.length) {
+            setSelectedMcRunId(msg.run_id ?? null);
+            loadFlightBundle(bundle, `Replay Tir Monte-Carlo #${msg.run_id ?? '?'}`, false);
+          }
         } else if (msg.type === 'compare_result') {
           const cd = msg as CompareData;
           setCompareData(cd);
@@ -473,9 +610,25 @@ export const App: React.FC = () => {
             `Comparaison A/B prête (Seed #${cd.seed}) · Delta LCvx : ${saved >= 0 ? '-' : '+'}${Math.abs(saved).toFixed(1)} kg`,
             'ok'
           );
+        } else if (msg.type === 'trade_study_result') {
+          const td = msg.data as TradeStudyData;
+          setTradeData(td);
+          setTradeLoading(false);
+          setRightTab('trade');
+          const rate = (td.pass_count / Math.max(1, td.total_cells)) * 100;
+          pushEvent(
+            `Matrice 5×5 terminée en ${(td.elapsed_ms / 1000).toFixed(2)} s : ${td.pass_count}/${td.total_cells} PASS (${rate.toFixed(0)}%)`,
+            'ok'
+          );
+        } else if (msg.type === 'trade_cell_replay') {
+          const bundle = (msg.bundle || msg.data) as FlightBundle;
+          if (bundle?.frames?.length) {
+            loadFlightBundle(bundle, `Replay Cellule Matrice [${msg.row ?? 0}, ${msg.col ?? 0}]`, false);
+          }
         } else if (msg.type === 'error') {
           setMcLoading(false);
           setCompareLoading(false);
+          setTradeLoading(false);
           setErrorBanner(`Erreur moteur SIL : ${msg.error}`);
         }
       } catch {
@@ -487,7 +640,7 @@ export const App: React.FC = () => {
       closedByCleanup = true;
       ws.close();
     };
-  }, [prefs.sil.wsUrl, prefs.sil.hudRefreshHz, wsAttempt, pushEvent]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [prefs.sil.wsUrl, wsAttempt, pushEvent, loadFlightBundle, setReplayPosition]);
 
   useEffect(() => {
     playbackRef.current.speed = speed;
@@ -506,24 +659,66 @@ export const App: React.FC = () => {
     return false;
   }, []);
 
-  const handleStartLive = useCallback(() => {
-    if (!wsConnected) {
-      if (replayFrames.length > 0) {
-        setIsReplay(true);
-        setReplayPosition(replayFrames, 0, true);
-        pushEvent('Mode Autonome : redémarrage du replay actif.', 'info');
+  const launchWithMission = useCallback(
+    (m: MissionProfile) => {
+      setShowWelcomeCta(false);
+      const nextSite: LandingSite = m.hop ? 'lz1' : m.site;
+      setSite(nextSite);
+
+      if (!wsConnected) {
+        if (m.profile === 'hopper' && m.hop) {
+          void loadDemo('hopper_hop', false);
+        } else if (replayFrames.length > 0) {
+          setIsReplay(true);
+          setReplayPosition(replayFrames, 0, true);
+          pushEvent('Mode Autonome : redémarrage du replay actif.', 'info');
+        }
+        return;
       }
-      return;
-    }
-    setShowMcBundle(false);
-    setIsReplay(false);
-    sendWs({
-      type: 'start',
-      ...missionToWsPayload(mission, speed),
-    });
-  }, [wsConnected, replayFrames, setReplayPosition, sendWs, mission, speed, pushEvent]);
+      setShowMcBundle(false);
+      setIsReplay(false);
+      sendWs({
+        type: 'start',
+        ...missionToWsPayload(m, speed),
+      });
+    },
+    [wsConnected, replayFrames, setReplayPosition, sendWs, speed, pushEvent, loadDemo]
+  );
+
+  const handleStartLive = useCallback(() => {
+    launchWithMission(mission);
+  }, [launchWithMission, mission]);
+
+  const handleSeekFrame = useCallback(
+    (idx: number) => {
+      if (isReplay) {
+        setReplayPosition(replayFrames, idx, false);
+      } else if (liveHistoryRef.current.length > 0) {
+        sendWs({ type: 'pause' });
+        const recorded = [...liveHistoryRef.current];
+        setReplayFrames(recorded);
+        setIsReplay(true);
+        setReplayPosition(recorded, idx, false);
+      }
+    },
+    [isReplay, replayFrames, setReplayPosition, sendWs]
+  );
+
+  const handleSelectMissionFromWebcast = useCallback(
+    (m: MissionProfile, autoStart: boolean) => {
+      updateMissionProfile(m);
+      if (autoStart) {
+        launchWithMission(m);
+      } else if (!wsConnected) {
+        if (m.profile === 'hopper' && m.hop) void loadDemo('hopper_hop', false);
+        else void loadDemo('orbital_lcvx', false);
+      }
+    },
+    [updateMissionProfile, launchWithMission, wsConnected, loadDemo]
+  );
 
   const handleTogglePlay = useCallback(() => {
+    setShowWelcomeCta(false);
     if (isReplay) {
       if (replayFrames.length === 0) return;
       if (replayIdx >= replayFrames.length - 1) {
@@ -566,16 +761,42 @@ export const App: React.FC = () => {
       playbackRef.current.isPlaying = false;
       setIsPlaying(false);
       setRightTab('montecarlo');
-      pushEvent(`Calcul Monte-Carlo ${runs}× lancé (${mission.profile} · ${mission.guidance})...`, 'info');
+      pushEvent(
+        `Calcul Monte-Carlo ${runs}× lancé (${mission.profile} · ${mission.burnProfile} · ${mission.guidance})...`,
+        'info'
+      );
       sendWs({
         type: 'run_mc',
-        profile: mission.profile,
-        guidance: mission.guidance,
+        ...missionToWsPayload(mission, 1.0),
         runs,
         seed: 20261221,
       });
     },
     [wsConnected, mission, sendWs, pushEvent]
+  );
+
+  const handleReplayMcRun = useCallback(
+    (runId: number) => {
+      if (!wsConnected) {
+        setErrorBanner('La liaison SIL C++20 est requise pour rejouer un tir Monte-Carlo arbitraire.');
+        return;
+      }
+      setSelectedMcRunId(runId);
+      setShowMcBundle(true);
+      pushEvent(`Calcul & chargement 3D du tir Monte-Carlo #${runId}...`, 'info');
+      const mcProfile = mcData?.vehicle.name === 'vtvl_hopper' ? 'hopper' : 'orbital';
+      const mcGuidance = mcData?.guidance === 'LCVX' ? 'lcvx' : 'zemzev';
+      sendWs({
+        type: 'replay_mc_run',
+        profile: mcProfile,
+        guidance: mcGuidance,
+        burn_profile: mcData?.burn_profile === '1-3-1' ? '1-3-1' : '1-eng',
+        sea_state: mcData?.sea_state ?? 0,
+        run_id: runId,
+        master_seed: 20261221,
+      });
+    },
+    [wsConnected, mcData, sendWs, pushEvent]
   );
 
   const handleRunCompare = useCallback(() => {
@@ -631,6 +852,7 @@ export const App: React.FC = () => {
             setMcData(parsed as MonteCarloData);
             setShowMcBundle(true);
             setShowEngineering(true);
+            setUiMode('engineer');
             setRightTab('montecarlo');
             setErrorBanner(null);
             pushEvent(`Import Monte-Carlo (${parsed.summary.total_runs}×) : ${file.name}`, 'ok');
@@ -638,9 +860,13 @@ export const App: React.FC = () => {
             setErrorBanner(null);
             loadFlightBundle(parsed as FlightBundle, file.name, false);
           } else if (parsed.initialPropellantKg && parsed.profile) {
-            const p = { ...(parsed as MissionProfile), id: `import-${Date.now()}`, builtin: false };
+            const p = normalizeMissionProfile({
+              ...(parsed as MissionProfile),
+              id: `import-${Date.now()}`,
+              builtin: false,
+            });
             saveCustomProfile(p);
-            setMission(p);
+            updateMissionProfile(p);
             setErrorBanner(null);
             pushEvent(`Profil mission importé : ${p.name}`, 'ok');
           } else {
@@ -652,21 +878,45 @@ export const App: React.FC = () => {
       };
       reader.readAsText(file);
     },
-    [loadFlightBundle, saveCustomProfile, pushEvent]
+    [loadFlightBundle, saveCustomProfile, updateMissionProfile, pushEvent]
   );
 
   const handleToggleAudio = useCallback(() => {
     if (!audioRef.current) return;
+    audioRef.current.setVolume(prefs.audioVolume / 100);
     const next = audioRef.current.setEnabled(!audioOn);
     setAudioOn(next);
-    pushEvent(next ? 'Audio moteur WebAudio activé.' : 'Audio moteur coupé.', 'info');
-  }, [audioOn, pushEvent]);
+    pushEvent(next ? 'Audio moteur 60 FPS WebAudio activé.' : 'Audio moteur coupé.', 'info');
+  }, [audioOn, prefs.audioVolume, pushEvent]);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 4200);
+  }, []);
+
+  useEffect(() => {
+    if (!isRecording) {
+      setRecElapsedS(0);
+      return;
+    }
+    const id = window.setInterval(() => setRecElapsedS((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [isRecording]);
 
   const handleSnapshot = useCallback(() => {
-    const ok = captureCanvasPng(canvasRef.current, `${vehicle.name}_${site}`);
-    if (ok) pushEvent('Capture HD PNG téléchargée.', 'ok');
-    else setErrorBanner('Impossible de capturer le viewport WebGL.');
-  }, [vehicle.name, site, pushEvent]);
+    const ok = captureCanvasPng(
+      canvasRef.current,
+      `${vehicle.name}_${site}`,
+      renderNowRef.current,
+      (filename, sizeKb) => {
+        pushEvent(`Capture PNG (${sizeKb} Ko) : ${filename}`, 'ok');
+        showToast(`Capture PNG enregistrée (${sizeKb} Ko) dans Téléchargements : ${filename}`);
+      },
+      (reason) => setErrorBanner(`Échec capture PNG : ${reason}`)
+    );
+    if (!ok) setErrorBanner('Impossible de capturer le viewport WebGL.');
+  }, [vehicle.name, site, pushEvent, showToast]);
 
   const handleToggleRecording = useCallback(() => {
     const rec = recorderRef.current;
@@ -674,28 +924,145 @@ export const App: React.FC = () => {
     if (isRecording) {
       rec.stop();
       setIsRecording(false);
-      pushEvent('Vidéo WebM enregistrée et téléchargée.', 'ok');
     } else if (canvasRef.current) {
-      const started = rec.start(canvasRef.current);
+      const started = rec.start(canvasRef.current, {
+        onSaved: (filename, sizeMb) => {
+          pushEvent(`Vidéo WebM (${sizeMb.toFixed(2)} Mo) : ${filename}`, 'ok');
+          showToast(`Vidéo enregistrée (${sizeMb.toFixed(2)} Mo) dans Téléchargements : ${filename}`);
+        },
+        onError: (reason) => {
+          setIsRecording(false);
+          setErrorBanner(`Erreur capture vidéo : ${reason}`);
+        },
+      });
       if (started) {
         setIsRecording(true);
-        pushEvent('Enregistrement vidéo WebM démarré (VP8 30 FPS).', 'warn');
-      } else {
-        setErrorBanner('Enregistrement vidéo MediaRecorder indisponible.');
+        pushEvent('Enregistrement vidéo WebM démarré (30 FPS).', 'warn');
+        showToast('Enregistrement vidéo démarré — recliquez sur REC pour sauvegarder.');
       }
+    } else {
+      setErrorBanner('Le viewport 3D n’est pas encore prêt pour la capture vidéo.');
     }
-  }, [isRecording, pushEvent]);
+  }, [isRecording, pushEvent, showToast]);
 
-  // Derived active frames & markers
-  const activeFrames = useMemo(
-    () => (isReplay ? replayFrames.slice(0, replayIdx + 1) : history),
-    [isReplay, replayFrames, replayIdx, history]
+  // Live fault triggers (shared between Webcast & Engineer UI)
+  const triggerGust = useCallback(() => {
+    const rad = (mission.windDirDeg * Math.PI) / 180;
+    sendWs({
+      type: 'inject_gust',
+      vx: mission.gustAmp * Math.cos(rad),
+      vy: mission.gustAmp * Math.sin(rad),
+      duration_s: mission.gustDuration,
+    });
+  }, [mission.windDirDeg, mission.gustAmp, mission.gustDuration, sendWs]);
+
+  const triggerEngineOut = useCallback(() => {
+    sendWs({ type: 'inject_engine_out', engine_index: mission.schedEngineOutIdx || 1 });
+  }, [mission.schedEngineOutIdx, sendWs]);
+
+  const triggerGnssLoss = useCallback(() => {
+    sendWs({ type: 'inject_gnss_dropout', duration_s: mission.gnssDropoutDuration });
+  }, [mission.gnssDropoutDuration, sendWs]);
+
+  const triggerDivert = useCallback(() => {
+    sendWs({ type: 'set_target_pad', x: targetPad[0] + 18, y: targetPad[1] - 12 });
+  }, [targetPad, sendWs]);
+
+  const handleDivertTo = useCallback(
+    (xEnu: number, yEnu: number) => {
+      sendWs({ type: 'set_target_pad', x: Number(xEnu.toFixed(1)), y: Number(yEnu.toFixed(1)) });
+    },
+    [sendWs]
   );
-  const currentFrame = activeFrames.length > 0 ? activeFrames[activeFrames.length - 1] : null;
-  const markers = useMemo(
-    () => (isReplay ? extractTimelineMarkers(replayFrames) : []),
-    [isReplay, replayFrames]
+
+  const handleToggleNotch = useCallback(
+    (enabled: boolean) => {
+      setNotchEnabled(enabled);
+      setMission((m) => ({ ...m, enableNotchFilter: enabled }));
+      sendWs({ type: 'set_notch_filter', enabled });
+    },
+    [sendWs]
   );
+
+  const handleSwapPipCameras = useCallback(() => {
+    const mainEligible: Exclude<CameraMode, 'director' | 'free'> =
+      cameraMode === 'director' || cameraMode === 'free' ? 'track' : cameraMode;
+    setCameraMode(pipCameraMode);
+    setPipCameraMode(mainEligible);
+  }, [cameraMode, pipCameraMode]);
+
+  const handleCyclePipCamera = useCallback(() => {
+    const order: Array<Exclude<CameraMode, 'director' | 'free'>> = ['onboard', 'pad', 'nozzle', 'track'];
+    setPipCameraMode((cur) => order[(order.indexOf(cur) + 1) % order.length]);
+  }, []);
+
+  const handleRunTradeStudy = useCallback(
+    (preset: 'wind_prop' | 'alt_wind' | 'range_wind') => {
+      if (!wsConnected) {
+        setErrorBanner('Connexion au pont SIL C++ requise pour lancer une matrice paramétrique 5×5.');
+        return;
+      }
+      setTradeLoading(true);
+      setRightTab('trade');
+      const configs = {
+        wind_prop: {
+          x_param: 'wind_speed',
+          x_values: [2, 6, 10, 14, 18],
+          y_param: 'propellant_kg',
+          y_values:
+            mission.profile === 'orbital'
+              ? [4600, 6200, 7800, 9400, 11000]
+              : [1800, 2300, 2800, 3300, 3800],
+        },
+        alt_wind: {
+          x_param: 'wind_speed',
+          x_values: [2, 6, 10, 14, 18],
+          y_param: 'init_alt_m',
+          y_values: [1100, 1450, 1800, 2150, 2500],
+        },
+        range_wind: {
+          x_param: 'wind_speed',
+          x_values: [2, 6, 10, 14, 18],
+          y_param: 'init_crossrange_m',
+          y_values: [80, 145, 210, 275, 340],
+        },
+      }[preset];
+      pushEvent(`Calcul Matrice Paramétrique 5×5 (${preset}) lancé...`, 'info');
+      sendWs({
+        type: 'run_trade_study',
+        ...missionToWsPayload(mission, 1.0),
+        ...configs,
+      });
+    },
+    [wsConnected, mission, sendWs, pushEvent]
+  );
+
+  const handleReplayTradeCell = useCallback(
+    (row: number, col: number) => {
+      if (!wsConnected) return;
+      pushEvent(`Chargement 3D de la cellule Matrice [${row}, ${col}]...`, 'info');
+      sendWs({ type: 'replay_trade_cell', row, col });
+    },
+    [wsConnected, sendWs, pushEvent]
+  );
+
+  const captureHeroPngDataUrl = useCallback((): string | null => {
+    try {
+      if (!canvasRef.current) return null;
+      if (renderNowRef.current) renderNowRef.current();
+      return canvasRef.current.toDataURL('image/png');
+    } catch {
+      return null;
+    }
+  }, []);
+
+  // Full frames for charts (NEVER truncated in Replay so forward seeking works!)
+  const fullFrames = isReplay ? replayFrames : history;
+  const activeIdx = isReplay
+    ? Math.max(0, Math.min(Math.max(0, replayFrames.length - 1), replayIdx))
+    : Math.max(0, history.length - 1);
+  const currentFrame = fullFrames.length > 0 ? fullFrames[activeIdx] : null;
+  const markers = useMemo(() => extractTimelineMarkers(fullFrames), [fullFrames]);
 
   const compareTrail = useMemo(() => {
     if (!compareData || !showCompareOverlay) return undefined;
@@ -703,22 +1070,9 @@ export const App: React.FC = () => {
     return other.map((f) => f.truth.nozzle_pos);
   }, [compareData, showCompareOverlay, compareActiveSide]);
 
-  useEffect(() => {
-    if (!audioRef.current) return;
-    if (currentFrame) {
-      audioRef.current.update(
-        currentFrame.truth.throttle,
-        currentFrame.truth.agl,
-        currentFrame.truth.rcs_nm,
-        currentFrame.truth.legs_contact,
-        isPlaying
-      );
-    } else {
-      audioRef.current.update(0, 1000, 0, 0, false);
-    }
-  }, [currentFrame, isPlaying]);
+  const isHopMission = mission.hop || vehicle.name === 'vtvl_hopper';
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts (AZERTY-safe using e.code!)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -741,7 +1095,8 @@ export const App: React.FC = () => {
       if (isEditable) return;
 
       if (e.key === 'Escape') {
-        if (cinemaMode) setCinemaMode(false);
+        if (shortcutsOpen) setShortcutsOpen(false);
+        else if (cinemaMode) setCinemaMode(false);
         setMobileLeftOpen(false);
         setMobileRightOpen(false);
         return;
@@ -749,7 +1104,12 @@ export const App: React.FC = () => {
 
       if (paletteOpen || studioOpen || settingsOpen || installModalOpen) return;
 
-      const k = e.key.toLowerCase();
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+
       if (e.code === 'Space') {
         e.preventDefault();
         handleTogglePlay();
@@ -759,26 +1119,29 @@ export const App: React.FC = () => {
       } else if (e.key === 'ArrowRight' && isReplay) {
         e.preventDefault();
         setReplayPosition(replayFrames, replayIdx + 1, false);
-      } else if (k === '1') setCameraMode('track');
-      else if (k === '2') setCameraMode('pad');
-      else if (k === '3') setCameraMode('onboard');
-      else if (k === '4') setCameraMode('nozzle');
-      else if (k === '5') setCameraMode('drone');
-      else if (k === '6') setCameraMode('free');
-      else if (k === 'f') setCinemaMode((v) => !v);
-      else if (k === '[') setLeftOpen((v) => !v);
-      else if (k === ']') setRightOpen((v) => !v);
-      else if (k === 'g') setShowGhostEskf((v) => !v);
-      else if (k === 'v') setShowVectors((v) => !v);
-      else if (k === 'e') setShowEngineering((v) => !v);
-      else if (k === 'm') handleToggleAudio();
-      else if (k === 'r') handleStartLive();
+      } else if (e.code === 'Digit1') setCameraMode('director');
+      else if (e.code === 'Digit2') setCameraMode('pad');
+      else if (e.code === 'Digit3') setCameraMode('onboard');
+      else if (e.code === 'Digit4') setCameraMode('track');
+      else if (e.code === 'Digit5') setCameraMode('nozzle');
+      else if (e.code === 'Digit6') setCameraMode('free');
+      else if (e.code === 'BracketLeft') setLeftOpen((v) => !v);
+      else if (e.code === 'BracketRight') setRightOpen((v) => !v);
+      else if (e.key.toLowerCase() === 'w') setUiMode((m) => (m === 'webcast' ? 'engineer' : 'webcast'));
+      else if (e.key.toLowerCase() === 'p') setPipEnabled((v) => !v);
+      else if (e.key.toLowerCase() === 'f') setCinemaMode((v) => !v);
+      else if (e.key.toLowerCase() === 'g') setShowGhostEskf((v) => !v);
+      else if (e.key.toLowerCase() === 'v') setShowVectors((v) => !v);
+      else if (e.key.toLowerCase() === 'e') setShowEngineering((v) => !v);
+      else if (e.key.toLowerCase() === 'm') handleToggleAudio();
+      else if (e.key.toLowerCase() === 'r') handleStartLive();
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     cinemaMode,
+    shortcutsOpen,
     paletteOpen,
     studioOpen,
     settingsOpen,
@@ -798,16 +1161,23 @@ export const App: React.FC = () => {
   const commandItems = useMemo<CommandItem[]>(
     () => [
       {
+        id: 'toggle-ui-mode',
+        group: 'Interface',
+        label: uiMode === 'webcast' ? 'Afficher les Détails GNC' : 'Passer en Mode Diffusion SpaceX (Webcast)',
+        shortcut: 'W',
+        action: () => setUiMode((m) => (m === 'webcast' ? 'engineer' : 'webcast')),
+      },
+      {
         id: 'open-studio',
         group: 'Mission & Configuration',
-        label: 'Ouvrir Mission Studio (Ergols, Profils, 6-DoF)',
-        hint: `${mission.initialPropellantKg} kg`,
+        label: 'Ouvrir Mission Studio (Ergols, 1-3-1, Houle ASDS)',
+        hint: `${mission.initialPropellantKg} kg · ${mission.burnProfile}`,
         action: () => setStudioOpen(true),
       },
       {
         id: 'open-settings',
         group: 'Mission & Configuration',
-        label: 'Ouvrir Paramètres (Thème, Modules, Rendu)',
+        label: 'Ouvrir Paramètres (Thème, Modules, Volume, Rendu)',
         shortcut: 'Ctrl ,',
         action: () => setSettingsOpen(true),
       },
@@ -830,9 +1200,12 @@ export const App: React.FC = () => {
         id: 'run-mc',
         group: 'Analyse GNC',
         label: 'Exécuter Campagne Monte-Carlo (100 vols)',
-        hint: 'C++ 12 threads',
+        hint: 'C++ multi-thread',
         disabled: !wsConnected,
-        action: () => handleRunMc(100),
+        action: () => {
+          setUiMode('engineer');
+          handleRunMc(100);
+        },
       },
       {
         id: 'run-compare',
@@ -840,14 +1213,24 @@ export const App: React.FC = () => {
         label: 'Comparer A/B : LCvx vs ZEM/ZEV',
         hint: `${mission.initialPropellantKg} kg · Seed #${mission.seed}`,
         disabled: !wsConnected,
-        action: handleRunCompare,
+        action: () => {
+          setUiMode('engineer');
+          handleRunCompare();
+        },
+      },
+      {
+        id: 'inject-engine-out',
+        group: 'Perturbations Live',
+        label: 'Injecter Panne Moteur Externe (Engine-Out FDIR)',
+        disabled: !canInjectFault,
+        action: triggerEngineOut,
       },
       {
         id: 'inject-divert',
         group: 'Perturbations Live',
         label: 'Déport Cible en Vol (Pad Divert +22 m)',
         disabled: !canInjectFault,
-        action: () => sendWs({ type: 'set_target_pad', x: targetPad[0] + 18, y: targetPad[1] - 12 }),
+        action: triggerDivert,
       },
       {
         id: 'inject-thrust',
@@ -864,73 +1247,104 @@ export const App: React.FC = () => {
         action: () => sendWs({ type: 'inject_radar_dropout', duration_s: mission.radarDropoutDuration }),
       },
       {
+        id: 'inject-fin-jam',
+        group: 'Perturbations Live',
+        label: 'Scénario CRS-16 : Grippage Grid Fin #0 (+15°)',
+        disabled: !canInjectFault,
+        action: () => sendWs({ type: 'inject_grid_fin_jam', fin_index: 0, jam_angle_deg: 15 }),
+      },
+      {
+        id: 'inject-hyd-leak',
+        group: 'Perturbations Live',
+        label: 'Fuite Circuit Hydraulique (210 → 24 bar)',
+        disabled: !canInjectFault,
+        action: () => sendWs({ type: 'inject_hydraulic_leak', leak_rate_bar_s: 16 }),
+      },
+      {
+        id: 'inject-pogo',
+        group: 'Perturbations Live',
+        label: 'Défaut Accumulateur He : Instabilité POGO (15 Hz)',
+        disabled: !canInjectFault,
+        action: () => sendWs({ type: 'inject_pogo_fault', enabled: true }),
+      },
+      {
+        id: 'inject-imu-fault',
+        group: 'Perturbations Live',
+        label: 'Panne IMU-B (Runaway TMR — Voteur Médian 3× IMU)',
+        disabled: !canInjectFault,
+        action: () => sendWs({ type: 'inject_imu_fault', channel: 1, fault_type: 1 }),
+      },
+      {
         id: 'cam-1',
         group: 'Caméras 3D',
-        label: 'Caméra Suivi Orbite',
+        label: 'Caméra Réalisateur Auto (SpaceX Director)',
         shortcut: '1',
-        action: () => setCameraMode('track'),
+        action: () => setCameraMode('director'),
       },
       {
         id: 'cam-2',
         group: 'Caméras 3D',
-        label: 'Caméra Sol Téléobjectif (Pad)',
+        label: 'Caméra Pont Téléobjectif (ASDS / Pad)',
         shortcut: '2',
         action: () => setCameraMode('pad'),
       },
       {
         id: 'cam-3',
         group: 'Caméras 3D',
-        label: 'Caméra Embarquée Interstage',
+        label: 'Caméra Embarquée Booster (Grid Fins)',
         shortcut: '3',
         action: () => setCameraMode('onboard'),
       },
       {
         id: 'cam-4',
         group: 'Caméras 3D',
-        label: 'Caméra Tuyère / Jambes TVC',
+        label: 'Caméra Suivi Orbite',
         shortcut: '4',
-        action: () => setCameraMode('nozzle'),
+        action: () => setCameraMode('track'),
       },
       {
         id: 'cam-5',
         group: 'Caméras 3D',
-        label: 'Caméra Drone Cinéma',
+        label: 'Caméra Tuyères & Jambes TVC',
         shortcut: '5',
-        action: () => setCameraMode('drone'),
+        action: () => setCameraMode('nozzle'),
       },
       {
-        id: 'theme-mono',
-        group: 'Apparence',
-        label: 'Style : Monochrome Avionique (Carbon OLED)',
-        action: () => setPrefs((p) => ({ ...p, theme: 'carbon', accent: 'mono', radiusStyle: 'sharp' })),
+        id: 'cam-6',
+        group: 'Caméras 3D',
+        label: 'Caméra Libre (Souris / Zoom)',
+        shortcut: '6',
+        action: () => setCameraMode('free'),
       },
       {
-        id: 'theme-blue',
-        group: 'Apparence',
-        label: 'Style : Obsidian Pro (Bleu Télémétrie)',
-        action: () => setPrefs((p) => ({ ...p, theme: 'obsidian', accent: 'blue', radiusStyle: 'balanced' })),
+        id: 'toggle-pip',
+        group: 'Caméras 3D',
+        label: pipEnabled ? 'Masquer Double Caméra PiP' : 'Activer Double Caméra Picture-in-Picture',
+        shortcut: 'P',
+        action: () => setPipEnabled((v) => !v),
       },
       {
-        id: 'toggle-fps',
-        group: 'Apparence',
-        label: prefs.visibleModules.fpsMonitor ? 'Masquer Moniteur FPS' : 'Afficher Moniteur FPS WebGL',
-        action: () =>
-          setPrefs((p) => ({
-            ...p,
-            visibleModules: { ...p.visibleModules, fpsMonitor: !p.visibleModules.fpsMonitor },
-          })),
+        id: 'run-trade',
+        group: 'Analyse GNC',
+        label: 'Lancer Matrice Paramétrique 5×5 (Vent × Ergols)',
+        hint: '25 vols C++ multi-thread',
+        disabled: !wsConnected,
+        action: () => {
+          setUiMode('engineer');
+          handleRunTradeStudy('wind_prop');
+        },
       },
       {
-        id: 'toggle-cinema',
-        group: 'Apparence',
-        label: cinemaMode ? 'Quitter Mode Cinéma' : 'Activer Mode Cinéma Plein Écran',
-        shortcut: 'F',
-        action: () => setCinemaMode((v) => !v),
+        id: 'toggle-gnc',
+        group: 'Affichage 3D',
+        label: showEngineering ? 'Masquer Couche GNC / Plan LCvx' : 'Afficher Couche GNC / Plan LCvx',
+        shortcut: 'E',
+        action: () => setShowEngineering((v) => !v),
       },
       {
         id: 'toggle-audio',
         group: 'Audio & Export',
-        label: audioOn ? 'Couper Audio Moteur' : 'Activer Audio Moteur WebAudio',
+        label: audioOn ? 'Couper Audio Moteur' : 'Activer Audio Moteur 60 FPS',
         shortcut: 'M',
         action: handleToggleAudio,
       },
@@ -947,6 +1361,13 @@ export const App: React.FC = () => {
         action: handleToggleRecording,
       },
       {
+        id: 'shortcuts-help',
+        group: 'Aide',
+        label: 'Afficher les raccourcis clavier',
+        shortcut: '?',
+        action: () => setShortcutsOpen(true),
+      },
+      {
         id: 'install-pwa',
         group: 'Application',
         label: 'Installer Rocket SIL en Application Bureau (PWA)',
@@ -954,28 +1375,30 @@ export const App: React.FC = () => {
       },
     ],
     [
+      uiMode,
       mission,
       wsConnected,
       isPlaying,
       canInjectFault,
-      targetPad,
-      prefs.visibleModules.fpsMonitor,
-      cinemaMode,
+      pipEnabled,
+      showEngineering,
       audioOn,
       isRecording,
       handleStartLive,
       handleTogglePlay,
       handleRunMc,
       handleRunCompare,
+      handleRunTradeStudy,
+      triggerEngineOut,
+      triggerDivert,
       sendWs,
-      setPrefs,
       handleToggleAudio,
       handleSnapshot,
       handleToggleRecording,
     ]
   );
 
-  // Left Panel Content (Avionics Instruments + 6 Live Faults + Event Console)
+  // Left Panel Content (Avionics Instruments + 9 FDIR Flags + 7 Live Faults + Event Console)
   const leftPanelContent = (
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-3">
       <FlightInstruments
@@ -983,36 +1406,37 @@ export const App: React.FC = () => {
         vehicle={vehicle}
         targetPad={targetPad}
         units={prefs.units}
+        decimals={prefs.telemetryDecimals}
+        defaultSectionsOpen={prefs.simulation.autoExpandTelemetry}
         visible={prefs.visibleModules}
       />
 
-      {/* Active FDIR Warning Flags */}
+      {/* Active FDIR Warning Flags (All 9 FDIR Bits) */}
       {currentFrame && currentFrame.fsw.fdir !== 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {(currentFrame.fsw.fdir & FDIR_GNSS) !== 0 && (
-            <span className="inline-flex items-center gap-1 rounded border border-status-warn/35 bg-status-warn/10 px-2 py-0.5 font-mono text-[10px] text-status-warn">
-              <span className="h-1.5 w-1.5 rounded-full bg-status-warn" /> GNSS LOST
+        <div className="flex flex-wrap gap-1">
+          {FDIR_FLAGS.filter((f) => (currentFrame.fsw.fdir & f.bit) !== 0).map((f) => (
+            <span
+              key={f.bit}
+              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9.5px] ${
+                f.tone === 'danger'
+                  ? 'border-status-danger/35 bg-status-danger/10 text-status-danger'
+                  : f.tone === 'accent'
+                    ? 'border-accent/35 bg-accent-muted text-accent'
+                    : 'border-status-warn/35 bg-status-warn/10 text-status-warn'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  f.tone === 'danger' ? 'bg-status-danger' : f.tone === 'accent' ? 'bg-accent' : 'bg-status-warn'
+                }`}
+              />
+              {f.label}
             </span>
-          )}
-          {(currentFrame.fsw.fdir & FDIR_TILT) !== 0 && (
-            <span className="inline-flex items-center gap-1 rounded border border-status-danger/35 bg-status-danger/10 px-2 py-0.5 font-mono text-[10px] text-status-danger">
-              <span className="h-1.5 w-1.5 rounded-full bg-status-danger" /> HIGH TILT
-            </span>
-          )}
-          {(currentFrame.fsw.fdir & FDIR_FUEL) !== 0 && (
-            <span className="inline-flex items-center gap-1 rounded border border-status-warn/35 bg-status-warn/10 px-2 py-0.5 font-mono text-[10px] text-status-warn">
-              <span className="h-1.5 w-1.5 rounded-full bg-status-warn" /> LOW PROP
-            </span>
-          )}
-          {(currentFrame.fsw.fdir & FDIR_LCVX) !== 0 && (
-            <span className="inline-flex items-center gap-1 rounded border border-accent/35 bg-accent-muted px-2 py-0.5 font-mono text-[10px] text-accent">
-              LCVX FB
-            </span>
-          )}
+          ))}
         </div>
       )}
 
-      {/* 6 Live SIL Perturbations & Divert */}
+      {/* Live SIL Perturbations & Divert (includes Engine-Out) */}
       {prefs.visibleModules.liveFaults && (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wider text-text-muted">
@@ -1029,15 +1453,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               disabled={!canInjectFault}
-              onClick={() => {
-                const rad = (mission.windDirDeg * Math.PI) / 180;
-                sendWs({
-                  type: 'inject_gust',
-                  vx: mission.gustAmp * Math.cos(rad),
-                  vy: mission.gustAmp * Math.sin(rad),
-                  duration_s: mission.gustDuration,
-                });
-              }}
+              onClick={triggerGust}
               className="flex h-7 items-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11px] text-text-primary transition-colors hover:border-border-strong hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Wind size={12} strokeWidth={1.75} className="shrink-0 text-status-warn" aria-hidden="true" />
@@ -1047,7 +1463,17 @@ export const App: React.FC = () => {
             <button
               type="button"
               disabled={!canInjectFault}
-              onClick={() => sendWs({ type: 'inject_gnss_dropout', duration_s: mission.gnssDropoutDuration })}
+              onClick={triggerEngineOut}
+              className="flex h-7 items-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11px] text-text-primary transition-colors hover:border-status-danger hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ZapOff size={12} strokeWidth={1.75} className="shrink-0 text-status-danger" aria-hidden="true" />
+              <span className="truncate">Engine-Out</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!canInjectFault}
+              onClick={triggerGnssLoss}
               className="flex h-7 items-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11px] text-text-primary transition-colors hover:border-border-strong hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Radio size={12} strokeWidth={1.75} className="shrink-0 text-status-danger" aria-hidden="true" />
@@ -1073,7 +1499,10 @@ export const App: React.FC = () => {
               className="flex h-7 items-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11px] text-text-primary transition-colors hover:border-border-strong hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Wrench size={12} strokeWidth={1.75} className="shrink-0 text-status-warn" aria-hidden="true" />
-              <span className="truncate">TVC {mission.tvcBiasY >= 0 ? '+' : ''}{mission.tvcBiasY}°</span>
+              <span className="truncate">
+                TVC {mission.tvcBiasY >= 0 ? '+' : ''}
+                {mission.tvcBiasY}°
+              </span>
             </button>
 
             <button
@@ -1089,17 +1518,61 @@ export const App: React.FC = () => {
             <button
               type="button"
               disabled={!canInjectFault}
-              onClick={() => sendWs({ type: 'set_target_pad', x: targetPad[0] + 18, y: targetPad[1] - 12 })}
-              className="flex h-7 items-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11px] text-text-primary transition-colors hover:border-accent hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
+              onClick={() => sendWs({ type: 'inject_grid_fin_jam', fin_index: 0, jam_angle_deg: 15 })}
+              title="Scénario CRS-16 : bloque mécaniquement la Grid Fin #0 à +15°"
+              className="flex h-7 items-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11px] text-text-primary transition-colors hover:border-status-danger hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <AlertTriangle size={12} strokeWidth={1.75} className="shrink-0 text-status-danger" aria-hidden="true" />
+              <span className="truncate">Grid Fin Jam</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!canInjectFault}
+              onClick={() => sendWs({ type: 'inject_hydraulic_leak', leak_rate_bar_s: 16 })}
+              title="Fuite du circuit hydraulique partagé (210 → 24 bar, ralentit TVC & Grid Fins)"
+              className="flex h-7 items-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11px] text-text-primary transition-colors hover:border-status-warn hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Activity size={12} strokeWidth={1.75} className="shrink-0 text-status-warn" aria-hidden="true" />
+              <span className="truncate">Fuite Hyd.</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!canInjectFault}
+              onClick={() => sendWs({ type: 'inject_pogo_fault', enabled: true })}
+              title="Défaut accumulateur Hélium : couplage longitudinal POGO 15 Hz"
+              className="flex h-7 items-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11px] text-text-primary transition-colors hover:border-status-warn hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Activity size={12} strokeWidth={1.75} className="shrink-0 text-status-warn" aria-hidden="true" />
+              <span className="truncate">POGO 15 Hz</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!canInjectFault}
+              onClick={() => sendWs({ type: 'inject_imu_fault', channel: 1, fault_type: 1 })}
+              title="Panne matérielle sur la chaîne IMU-B — le voteur médian TMR l’isole en <20 ms"
+              className="flex h-7 items-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11px] text-text-primary transition-colors hover:border-status-danger hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ZapOff size={12} strokeWidth={1.75} className="shrink-0 text-status-danger" aria-hidden="true" />
+              <span className="truncate">Panne IMU-B</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!canInjectFault}
+              onClick={triggerDivert}
+              className="col-span-2 flex h-7 items-center justify-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11px] text-text-primary transition-colors hover:border-accent hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Target size={12} strokeWidth={1.75} className="shrink-0 text-accent" aria-hidden="true" />
-              <span className="truncate">Divert +22m</span>
+              <span>Déport Cible en Vol (Pad Divert +22 m)</span>
             </button>
           </div>
         </div>
       )}
 
-      {/* Compact Qualification Pill (click opens full Scorecard tab) */}
+      {/* Compact Qualification Pill */}
       {outcome && (
         <button
           type="button"
@@ -1135,7 +1608,7 @@ export const App: React.FC = () => {
           aria-live="polite"
         >
           <div className="mb-1 text-[9.5px] uppercase tracking-wider text-text-muted">Journal Événements</div>
-          <div className="max-h-[90px] space-y-1 overflow-y-auto">
+          <div className="max-h-[96px] space-y-1 overflow-y-auto">
             {eventLog.map((e) => (
               <div key={e.id} className="flex gap-1.5 leading-snug">
                 <span className="shrink-0 text-text-muted">{e.timeLabel}</span>
@@ -1160,15 +1633,16 @@ export const App: React.FC = () => {
     </div>
   );
 
-  // Right Inspector Panel (4 Pro Tabs)
+  // Right Inspector Panel (5 Pro Tabs: Courbes+Radar, Qualif+FFT+Δv, MC 100×, A/B, Matrice 5×5)
   const rightPanelContent = (
     <div className="flex h-full flex-col overflow-hidden">
-      <div className="grid shrink-0 grid-cols-4 gap-1 border-b border-border-default p-1.5">
+      <div className="grid shrink-0 grid-cols-5 gap-1 border-b border-border-default p-1.5">
         {[
           { key: 'telemetry' as const, label: 'Courbes', icon: Activity },
           { key: 'profile' as const, label: 'Qualif', icon: TrendingDown },
-          { key: 'montecarlo' as const, label: 'MC 100×', icon: BarChart3 },
+          { key: 'montecarlo' as const, label: 'MC', icon: BarChart3 },
           { key: 'compare' as const, label: 'A/B', icon: GitCompareArrows },
+          { key: 'trade' as const, label: 'Matrice', icon: Grid3X3 },
         ].map((t) => {
           const Icon = t.icon;
           const active = rightTab === t.key;
@@ -1177,13 +1651,13 @@ export const App: React.FC = () => {
               key={t.key}
               type="button"
               onClick={() => setRightTab(t.key)}
-              className={`flex h-7 items-center justify-center gap-1 rounded-md text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              className={`flex h-7 items-center justify-center gap-1 rounded-md text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 active
                   ? 'bg-active text-text-primary'
                   : 'text-text-secondary hover:bg-hover hover:text-text-primary'
               }`}
             >
-              <Icon size={12} strokeWidth={1.75} aria-hidden="true" />
+              <Icon size={11} strokeWidth={1.75} aria-hidden="true" />
               <span className="truncate">{t.label}</span>
             </button>
           );
@@ -1192,23 +1666,61 @@ export const App: React.FC = () => {
 
       <div className="flex-1 overflow-y-auto p-3">
         {rightTab === 'telemetry' && (
-          <TelemetryPlots
-            history={activeFrames}
-            vehicle={vehicle}
-            visibleCharts={prefs.visibleCharts}
-            onSeekIdx={isReplay ? (idx) => setReplayPosition(replayFrames, idx, false) : undefined}
-            onStartFlight={handleStartLive}
-          />
+          <div className="space-y-2.5">
+            <TacticalRadar
+              frames={fullFrames}
+              currentIdx={activeIdx}
+              targetPad={targetPad}
+              site={site}
+              canDivert={canInjectFault}
+              onDivertPad={handleDivertTo}
+            />
+            <TelemetryPlots
+              frames={fullFrames}
+              currentIdx={activeIdx}
+              markers={markers}
+              vehicle={vehicle}
+              visibleCharts={prefs.visibleCharts}
+              onSeekIdx={fullFrames.length > 1 ? handleSeekFrame : undefined}
+              onStartFlight={handleStartLive}
+            />
+          </div>
         )}
         {rightTab === 'profile' && (
           <div className="space-y-3">
-            <GlideSlopeChart history={activeFrames} targetPad={targetPad} />
+            <GlideSlopeChart
+              frames={fullFrames}
+              currentIdx={activeIdx}
+              targetPad={targetPad}
+              onSeekIdx={fullFrames.length > 1 ? handleSeekFrame : undefined}
+            />
+            <PhaseSpaceAndLegs frames={fullFrames} currentIdx={activeIdx} vehicle={vehicle} />
+            <AdvancedAnalytics
+              frames={fullFrames}
+              currentIdx={activeIdx}
+              vehicle={vehicle}
+              outcome={outcome}
+              notchEnabled={notchEnabled}
+              onToggleNotch={handleToggleNotch}
+            />
             <QualificationCard
               outcome={outcome}
+              frames={fullFrames}
               vehicle={vehicle}
               guidance={currentFrame?.fsw.guidance || mission.guidance.toUpperCase()}
+              missionName={mission.name}
+              onCaptureHeroPng={captureHeroPngDataUrl}
             />
           </div>
+        )}
+        {rightTab === 'trade' && (
+          <TradeStudyPanel
+            tradeData={tradeData}
+            loading={tradeLoading}
+            wsConnected={wsConnected}
+            onRunTrade={handleRunTradeStudy}
+            onReplayCell={handleReplayTradeCell}
+          />
         )}
         {rightTab === 'montecarlo' && (
           <MonteCarloPanel
@@ -1221,6 +1733,7 @@ export const App: React.FC = () => {
               setShowMcBundle(true);
               setShowEngineering(true);
             }}
+            onReplayRun={handleReplayMcRun}
             onReplayFeatured={handleReplayFeatured}
             selectedRunId={selectedMcRunId}
           />
@@ -1251,13 +1764,13 @@ export const App: React.FC = () => {
 
       <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border-default bg-elevated px-3 py-2">
         <span className="truncate font-mono text-[10.5px] tabular-nums text-text-muted">
-          {activeFrames.length} frames · {vehicle.name}
+          {fullFrames.length} trames · {vehicle.name}
         </span>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            disabled={activeFrames.length === 0}
-            onClick={() => exportTelemetryCsv(activeFrames, vehicle.name)}
+            disabled={fullFrames.length === 0}
+            onClick={() => exportTelemetryCsv(fullFrames, vehicle.name)}
             className="flex h-6 items-center gap-1 rounded border border-border-default bg-surface px-2 text-[11px] text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:opacity-40"
           >
             <FileSpreadsheet size={11} strokeWidth={1.75} aria-hidden="true" />
@@ -1265,9 +1778,9 @@ export const App: React.FC = () => {
           </button>
           <button
             type="button"
-            disabled={activeFrames.length === 0}
+            disabled={fullFrames.length === 0}
             onClick={() =>
-              exportFlightJson(activeFrames, vehicle, targetPad, mission.guidance.toUpperCase(), outcome)
+              exportFlightJson(fullFrames, vehicle, targetPad, mission.guidance.toUpperCase(), outcome)
             }
             className="flex h-6 items-center gap-1 rounded border border-border-default bg-surface px-2 text-[11px] text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:opacity-40"
           >
@@ -1278,6 +1791,8 @@ export const App: React.FC = () => {
       </div>
     </div>
   );
+
+  const isWebcast = uiMode === 'webcast';
 
   return (
     <div
@@ -1296,10 +1811,10 @@ export const App: React.FC = () => {
         if (f) handleImportJsonFile(f);
       }}
     >
-      {/* ===================== CLEAN PRO TOPBAR (44px, ZERO NATIVE OS SELECTS) ===================== */}
-      {!cinemaMode && (
+      {/* ===================== ENGINEER MODE TOPBAR (44px) ===================== */}
+      {!isWebcast && !cinemaMode && (
         <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-default bg-surface px-2.5">
-          {/* Left: Sidebar Toggle, Brand & SIL Status */}
+          {/* Left: Sidebar Toggle, Brand, Webcast Switch & SIL Status */}
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
@@ -1309,7 +1824,7 @@ export const App: React.FC = () => {
               }}
               aria-label="Afficher ou masquer les instruments"
               title="Instruments ([)"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border-default bg-elevated text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border-default bg-elevated text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
             >
               <PanelLeft size={14} strokeWidth={1.75} aria-hidden="true" />
             </button>
@@ -1323,17 +1838,12 @@ export const App: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => {
-                if (!wsConnected) setWsAttempt((a) => a + 1);
-                else setSettingsOpen(true);
-              }}
-              title={wsConnected ? 'Banc SIL C++20 connecté' : 'Mode autonome hors-ligne — cliquer pour relier'}
-              className="hidden h-6 shrink-0 items-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 font-mono text-[10.5px] text-text-secondary transition-colors hover:bg-hover sm:inline-flex"
+              onClick={() => setUiMode('webcast')}
+              title="Basculer en Mode Diffusion SpaceX épuré (W)"
+              className="flex h-6 shrink-0 items-center gap-1 rounded-md border border-border-default bg-elevated px-2 text-[11px] font-medium text-text-secondary transition-colors hover:border-accent hover:bg-hover hover:text-text-primary"
             >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${wsConnected ? 'bg-status-ok' : 'bg-text-muted'}`}
-              />
-              <span>{wsConnected ? 'SIL LIVE' : 'AUTONOME'}</span>
+              <Tv size={11} className="text-accent" aria-hidden="true" />
+              <span className="hidden sm:inline">Webcast</span>
             </button>
           </div>
 
@@ -1341,14 +1851,17 @@ export const App: React.FC = () => {
           <div className="hidden min-w-0 items-center gap-1.5 md:flex">
             <button
               type="button"
-              onClick={() => setStudioOpen(true)}
-              title="Ouvrir Mission Studio (Ergols, Profils, Conditions 6-DoF)"
-              className="flex h-7 max-w-[280px] items-center gap-2 rounded-md border border-border-default bg-elevated px-2.5 text-[12px] text-text-primary transition-colors hover:border-border-strong hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              onClick={() => {
+                setStudioInitialTab('profiles');
+                setStudioOpen(true);
+              }}
+              title="Ouvrir Mission Studio (Ergols, Grid Fins, Entry Burn, 1-3-1, 6-DoF)"
+              className="flex h-7 max-w-[270px] items-center gap-2 rounded-md border border-border-default bg-elevated px-2.5 text-[12px] text-text-primary transition-colors hover:border-border-strong hover:bg-hover"
             >
               <SlidersHorizontal size={12} strokeWidth={1.75} className="shrink-0 text-accent" aria-hidden="true" />
               <span className="truncate font-medium">{mission.name}</span>
-              <span className="hidden shrink-0 font-mono text-[10.5px] tabular-nums text-text-muted xl:inline">
-                {mission.initialPropellantKg} kg
+              <span className="hidden shrink-0 font-mono text-[10px] tabular-nums text-text-muted xl:inline">
+                {mission.burnProfile}
               </span>
               <ChevronDown size={12} strokeWidth={1.75} className="shrink-0 text-text-muted" aria-hidden="true" />
             </button>
@@ -1381,23 +1894,23 @@ export const App: React.FC = () => {
               type="button"
               onClick={() => setPaletteOpen(true)}
               title="Palette de commandes (Ctrl+K)"
-              className="flex h-7 items-center gap-2 rounded-md border border-border-default bg-elevated px-2 text-[12px] text-text-muted transition-colors hover:border-border-strong hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="flex h-7 items-center gap-2 rounded-md border border-border-default bg-elevated px-2 text-[12px] text-text-muted transition-colors hover:border-border-strong hover:text-text-primary"
             >
               <Command size={12} strokeWidth={1.75} aria-hidden="true" />
-              <span className="hidden lg:inline">Commandes</span>
+              <span className="hidden xl:inline">Commandes</span>
               <kbd className="kbd-badge">Ctrl K</kbd>
             </button>
           </div>
 
-          {/* Right: Playback, Media, Settings, Install & Primary Launch CTA */}
+          {/* Right: Speed, Playback, Media, Help, Settings & Primary Launch CTA */}
           <div className="flex shrink-0 items-center gap-1.5">
             <div className="hidden items-center rounded-md border border-border-default bg-elevated p-0.5 sm:flex">
-              {[0.5, 1, 2].map((s) => (
+              {[0.25, 0.5, 1, 2, 4].map((s) => (
                 <button
                   key={s}
                   type="button"
                   onClick={() => handleSpeedChange(s)}
-                  className={`h-5.5 rounded px-1.5 font-mono text-[11px] tabular-nums transition-colors ${
+                  className={`h-5.5 rounded px-1.5 font-mono text-[10.5px] tabular-nums transition-colors ${
                     speed === s ? 'bg-active text-text-primary' : 'text-text-muted hover:text-text-primary'
                   }`}
                 >
@@ -1411,48 +1924,67 @@ export const App: React.FC = () => {
               onClick={handleTogglePlay}
               aria-label={isPlaying ? 'Pause' : 'Lecture'}
               title="Lecture / Pause (Espace)"
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-border-default bg-elevated text-text-primary transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="flex h-7 w-7 items-center justify-center rounded-md border border-border-default bg-elevated text-text-primary transition-colors hover:bg-hover"
             >
-              {isPlaying ? <Pause size={13} strokeWidth={1.75} aria-hidden="true" /> : <Play size={13} strokeWidth={1.75} aria-hidden="true" />}
+              {isPlaying ? <Pause size={13} strokeWidth={1.75} /> : <Play size={13} strokeWidth={1.75} />}
             </button>
 
             <button
               type="button"
               onClick={handleToggleAudio}
               aria-label={audioOn ? 'Couper audio moteur' : 'Activer audio moteur'}
-              title="Audio moteur WebAudio (M)"
+              title="Audio moteur 60 FPS (M)"
               className={`hidden h-7 w-7 items-center justify-center rounded-md border transition-colors sm:flex ${
                 audioOn
                   ? 'border-accent bg-accent-muted text-text-primary'
                   : 'border-border-default bg-elevated text-text-secondary hover:bg-hover hover:text-text-primary'
               }`}
             >
-              {audioOn ? <Volume2 size={13} strokeWidth={1.75} aria-hidden="true" /> : <VolumeX size={13} strokeWidth={1.75} aria-hidden="true" />}
+              {audioOn ? <Volume2 size={13} strokeWidth={1.75} /> : <VolumeX size={13} strokeWidth={1.75} />}
             </button>
 
             <button
               type="button"
               onClick={handleSnapshot}
               aria-label="Capture photo HD PNG"
-              title="Capture HD PNG"
-              className="hidden h-7 w-7 items-center justify-center rounded-md border border-border-default bg-elevated text-text-secondary transition-colors hover:bg-hover hover:text-text-primary lg:flex"
+              title="Capture d'écran HD PNG (enregistrée dans Téléchargements)"
+              className="hidden h-7 w-7 items-center justify-center rounded-md border border-border-default bg-elevated text-text-secondary transition-colors hover:bg-hover hover:text-text-primary sm:flex"
             >
-              <Camera size={13} strokeWidth={1.75} aria-hidden="true" />
+              <Camera size={13} strokeWidth={1.75} />
             </button>
 
             <button
               type="button"
               onClick={handleToggleRecording}
               aria-label={isRecording ? 'Arrêter enregistrement vidéo' : 'Enregistrer vidéo WebM'}
-              title={isRecording ? 'Arrêter enregistrement' : 'Enregistrer vidéo WebM'}
-              className={`hidden h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors lg:flex ${
+              title={isRecording ? 'Cliquer pour arrêter et sauvegarder la vidéo WebM' : 'Enregistrer vidéo 3D WebM'}
+              className={`hidden h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors sm:flex ${
                 isRecording
-                  ? 'border-status-danger bg-status-danger/15 text-status-danger'
+                  ? 'border-status-danger bg-status-danger/20 text-status-danger'
                   : 'border-border-default bg-elevated text-text-secondary hover:bg-hover hover:text-text-primary'
               }`}
             >
-              <Video size={13} strokeWidth={1.75} aria-hidden="true" />
-              {isRecording && <span className="font-mono">REC</span>}
+              {isRecording ? (
+                <span className="h-2 w-2 animate-pulse rounded-full bg-status-danger" />
+              ) : (
+                <Video size={13} strokeWidth={1.75} />
+              )}
+              {isRecording && (
+                <span className="font-mono tabular-nums">
+                  REC {String(Math.floor(recElapsedS / 60)).padStart(2, '0')}:
+                  {String(recElapsedS % 60).padStart(2, '0')}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              aria-label="Raccourcis clavier"
+              title="Raccourcis clavier (?)"
+              className="hidden h-7 w-7 items-center justify-center rounded-md border border-border-default bg-elevated text-text-secondary transition-colors hover:bg-hover hover:text-text-primary xl:flex"
+            >
+              <HelpCircle size={13} strokeWidth={1.75} />
             </button>
 
             <button
@@ -1460,29 +1992,17 @@ export const App: React.FC = () => {
               onClick={() => setSettingsOpen(true)}
               aria-label="Paramètres du logiciel"
               title="Paramètres (Ctrl+,)"
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-border-default bg-elevated text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="flex h-7 w-7 items-center justify-center rounded-md border border-border-default bg-elevated text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
             >
-              <Settings size={13} strokeWidth={1.75} aria-hidden="true" />
+              <Settings size={13} strokeWidth={1.75} />
             </button>
-
-            {!isStandalone && (
-              <button
-                type="button"
-                onClick={() => setInstallModalOpen(true)}
-                title="Installer la Web App sur votre bureau"
-                className="hidden h-7 items-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11.5px] font-medium text-text-secondary transition-colors hover:border-border-strong hover:bg-hover hover:text-text-primary xl:flex"
-              >
-                <Download size={12} strokeWidth={1.75} aria-hidden="true" />
-                <span>Installer</span>
-              </button>
-            )}
 
             <button
               type="button"
               onClick={handleStartLive}
-              className="flex h-7 items-center gap-1.5 rounded-md bg-accent px-2.5 text-[12px] font-medium text-accent-fg transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-canvas"
+              className="flex h-7 items-center gap-1.5 rounded-md bg-accent px-2.5 text-[12px] font-medium text-accent-fg transition-colors hover:bg-accent-hover"
             >
-              <RotateCcw size={12} strokeWidth={1.75} aria-hidden="true" />
+              <RotateCcw size={12} strokeWidth={1.75} />
               <span>{wsConnected ? 'Vol SIL' : 'Rejouer'}</span>
             </button>
 
@@ -1494,9 +2014,9 @@ export const App: React.FC = () => {
               }}
               aria-label="Afficher ou masquer l'inspecteur télémétrie"
               title="Inspecteur (])"
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-border-default bg-elevated text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="flex h-7 w-7 items-center justify-center rounded-md border border-border-default bg-elevated text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
             >
-              <PanelRight size={14} strokeWidth={1.75} aria-hidden="true" />
+              <PanelRight size={14} strokeWidth={1.75} />
             </button>
           </div>
         </header>
@@ -1509,7 +2029,7 @@ export const App: React.FC = () => {
           className="flex shrink-0 items-center justify-between gap-3 border-b border-status-danger/35 bg-status-danger/10 px-3.5 py-1.5 text-[12px] text-text-primary"
         >
           <div className="flex min-w-0 items-center gap-2">
-            <AlertTriangle size={14} strokeWidth={1.75} className="shrink-0 text-status-danger" aria-hidden="true" />
+            <AlertTriangle size={14} strokeWidth={1.75} className="shrink-0 text-status-danger" />
             <span className="truncate">{errorBanner}</span>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -1531,7 +2051,7 @@ export const App: React.FC = () => {
               aria-label="Fermer l'alerte"
               className="text-text-muted hover:text-text-primary"
             >
-              <X size={14} aria-hidden="true" />
+              <X size={14} />
             </button>
           </div>
         </div>
@@ -1539,7 +2059,7 @@ export const App: React.FC = () => {
 
       {/* ===================== MAIN WORKSPACE ===================== */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        {!cinemaMode && leftOpen && (
+        {!isWebcast && !cinemaMode && leftOpen && (
           <aside className="hidden w-[290px] shrink-0 border-r border-border-default bg-surface lg:block">
             {leftPanelContent}
           </aside>
@@ -1550,42 +2070,158 @@ export const App: React.FC = () => {
             <RocketScene
               frameRef={smoothFrameRef}
               playbackRef={playbackRef}
+              audioRef={audioRef}
               onReplayUiSync={handleReplayUiSync}
               compareTrail={compareTrail}
               vehicle={vehicle}
               targetPad={targetPad}
+              isHopMission={isHopMission}
+              seaState={0}
               cameraMode={cameraMode}
               site={site}
               sky={sky}
               quality={quality}
               fov={prefs.render3d.fov}
               cameraShakeScale={prefs.render3d.cameraShake / 100}
+              bloomScale={prefs.render3d.bloomIntensity / 100}
+              vignetteEnabled={prefs.render3d.vignetteEnabled}
+              showIipReticle={prefs.render3d.showIipReticle}
+              padZoom={padZoom}
+              onPadZoomChange={setPadZoom}
               showGroundParticles={prefs.render3d.groundParticles}
               shadowsEnabled={prefs.render3d.shadows}
               jitterBufferMs={prefs.sil.jitterBufferMs}
               hudRefreshHz={prefs.sil.hudRefreshHz}
-              fpsMonitorEnabled={prefs.visibleModules.fpsMonitor}
+              fpsMonitorEnabled={prefs.visibleModules.fpsMonitor || settingsOpen}
               onFpsSample={handleFpsSample}
-              showEngineering={showEngineering}
-              showGhostEskf={showGhostEskf}
-              showVectors={showVectors}
-              showMcBundle={showMcBundle}
+              onGpuInfo={setGpuRenderer}
+              showEngineering={isWebcast ? false : showEngineering}
+              showGhostEskf={isWebcast ? false : showGhostEskf}
+              showVectors={isWebcast ? false : showVectors}
+              showMcBundle={isWebcast ? false : showMcBundle}
               mcData={mcData}
               selectedMcRunId={selectedMcRunId}
+              isPlaying={isPlaying}
+              pipEnabled={pipEnabled}
+              pipCameraMode={pipCameraMode}
+              pipBottomOffsetPx={isWebcast ? 136 : 14}
+              canDivert={canInjectFault}
+              onDivertPad={handleDivertTo}
               onCanvasReady={handleCanvasReady}
             />
 
-            {/* Floating 3D Viewport Controls (toggleable via Settings) */}
-            {prefs.visibleModules.viewportBar && (
-              <div className="pointer-events-none absolute top-2.5 right-2.5 left-2.5 flex flex-wrap items-start justify-between gap-2">
-                <div className="pointer-events-auto flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border border-border-default bg-surface/90 p-1">
+            {/* Single-Context PiP Camera Chrome Overlay (click to swap / cycle / close) */}
+            {pipEnabled && (
+              <div
+                style={{
+                  right: 14,
+                  bottom: isWebcast ? 136 : 14,
+                  width: 'clamp(196px, 27%, 320px)',
+                }}
+                className="pointer-events-none absolute z-25 aspect-video rounded-md border border-white/25 shadow-2xl"
+              >
+                <div className="pointer-events-auto flex items-center justify-between bg-black/75 px-2 py-1 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={handleCyclePipCamera}
+                    title="Changer l'angle de la caméra secondaire"
+                    className="font-mono font-semibold tracking-wider text-white uppercase hover:text-accent"
+                  >
+                    CAM-2 · {pipCameraMode}
+                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={handleSwapPipCameras}
+                      title="Inverser caméra principale et PiP"
+                      className="flex h-5 items-center gap-1 rounded bg-white/10 px-1.5 font-mono text-[9px] text-slate-200 hover:bg-accent hover:text-white"
+                    >
+                      <Repeat size={10} />
+                      <span>Swap</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPipEnabled(false)}
+                      aria-label="Fermer PiP"
+                      className="flex h-5 w-5 items-center justify-center rounded text-slate-300 hover:bg-white/15 hover:text-white"
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Subtle Shift+Click 3D Divert Hint during live flight in Engineer view */}
+            {!isWebcast && canInjectFault && !toastMsg && (
+              <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded border border-border-default bg-surface/80 px-2 py-1 font-mono text-[10px] text-text-secondary backdrop-blur-sm">
+                Shift + Clic 3D : Déport Cible LCvx en direct
+              </div>
+            )}
+
+            {/* Visual Confirmation Toast for Screenshots & Video Recordings */}
+            {toastMsg && (
+              <div
+                className={`pointer-events-none absolute z-30 flex items-center gap-2 rounded-lg border border-status-ok/40 bg-black/92 px-3 py-2 text-[11.5px] font-medium text-white shadow-xl backdrop-blur-md ${
+                  isWebcast ? 'top-14 left-4' : 'bottom-3 left-3'
+                }`}
+              >
+                <span className="h-2 w-2 shrink-0 rounded-full bg-status-ok" />
+                <span>{toastMsg}</span>
+              </div>
+            )}
+
+            {/* ===================== MODE DIFFUSION SPACEX (WEBCAST HUD) ===================== */}
+            {isWebcast && (
+              <WebcastHud
+                frame={currentFrame}
+                frames={fullFrames}
+                currentIdx={activeIdx}
+                markers={markers}
+                vehicle={vehicle}
+                targetPad={targetPad}
+                mission={mission}
+                customProfiles={customProfiles}
+                site={site}
+                outcome={outcome}
+                wsConnected={wsConnected}
+                isReplay={isReplay}
+                isPlaying={isPlaying}
+                speed={speed}
+                cameraMode={cameraMode}
+                pipEnabled={pipEnabled}
+                onTogglePip={() => setPipEnabled((v) => !v)}
+                audioOn={audioOn}
+                audioVolume={prefs.audioVolume}
+                units={prefs.units}
+                onSelectMission={handleSelectMissionFromWebcast}
+                onOpenStudio={() => setStudioOpen(true)}
+                onSwitchToEngineer={() => setUiMode('engineer')}
+                onCameraChange={setCameraMode}
+                onTogglePlay={handleTogglePlay}
+                onStartLive={handleStartLive}
+                onSpeedChange={handleSpeedChange}
+                onSeek={handleSeekFrame}
+                onToggleAudio={handleToggleAudio}
+                onVolumeChange={(v) => setPrefs((p) => ({ ...p, audioVolume: v }))}
+                onInjectGust={triggerGust}
+                onInjectEngineOut={triggerEngineOut}
+                onInjectGnss={triggerGnssLoss}
+                onInjectDivert={triggerDivert}
+              />
+            )}
+
+            {/* ===================== ENGINEER SINGLE-ROW VIEWPORT TOOLBAR ===================== */}
+            {!isWebcast && prefs.visibleModules.viewportBar && (
+              <div className="pointer-events-none absolute top-2.5 right-2.5 left-2.5 flex items-center justify-between gap-2">
+                <div className="pointer-events-auto flex max-w-[54%] flex-nowrap items-center gap-0.5 overflow-x-auto rounded-lg border border-border-default bg-surface/90 p-1 backdrop-blur-sm">
                   {(
                     [
+                      ['director', 'Auto'],
+                      ['pad', 'Pont'],
+                      ['onboard', 'Bord'],
                       ['track', 'Suivi'],
-                      ['pad', 'Pad'],
-                      ['onboard', 'Interstage'],
                       ['nozzle', 'Tuyère'],
-                      ['drone', 'Drone'],
                       ['free', 'Libre'],
                     ] as Array<[CameraMode, string]>
                   ).map(([m, label]) => (
@@ -1604,12 +2240,20 @@ export const App: React.FC = () => {
                   ))}
                 </div>
 
-                <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
-                  <div className="flex items-center rounded-lg border border-border-default bg-surface/90 p-1">
+                <div className="pointer-events-auto flex shrink-0 flex-nowrap items-center gap-1">
+                  <div className="flex items-center rounded-lg border border-border-default bg-surface/90 p-1 backdrop-blur-sm">
                     <button
                       type="button"
-                      onClick={() => setSite('asds')}
-                      className={`h-6 rounded px-2 text-[11px] font-medium transition-colors ${
+                      onClick={() => {
+                        setSite('asds');
+                        setMission((prev) => ({
+                          ...prev,
+                          site: 'asds',
+                          hop: false,
+                          enforceDeckBounds: true,
+                        }));
+                      }}
+                      className={`h-6 rounded px-1.5 text-[10.5px] font-medium transition-colors ${
                         site === 'asds' ? 'bg-active text-text-primary' : 'text-text-muted hover:text-text-primary'
                       }`}
                     >
@@ -1617,8 +2261,15 @@ export const App: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setSite('lz1')}
-                      className={`h-6 rounded px-2 text-[11px] font-medium transition-colors ${
+                      onClick={() => {
+                        setSite('lz1');
+                        setMission((prev) => ({
+                          ...prev,
+                          site: 'lz1',
+                          enforceDeckBounds: false,
+                        }));
+                      }}
+                      className={`h-6 rounded px-1.5 text-[10.5px] font-medium transition-colors ${
                         site === 'lz1' ? 'bg-active text-text-primary' : 'text-text-muted hover:text-text-primary'
                       }`}
                     >
@@ -1626,7 +2277,7 @@ export const App: React.FC = () => {
                     </button>
                   </div>
 
-                  <div className="flex items-center rounded-lg border border-border-default bg-surface/90 p-1">
+                  <div className="flex items-center rounded-lg border border-border-default bg-surface/90 p-1 backdrop-blur-sm">
                     <button
                       type="button"
                       onClick={() => setSky('golden')}
@@ -1636,7 +2287,7 @@ export const App: React.FC = () => {
                         sky === 'golden' ? 'bg-active text-text-primary' : 'text-text-muted hover:text-text-primary'
                       }`}
                     >
-                      <Sunset size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <Sunset size={12} strokeWidth={1.75} />
                     </button>
                     <button
                       type="button"
@@ -1647,7 +2298,7 @@ export const App: React.FC = () => {
                         sky === 'night' ? 'bg-active text-text-primary' : 'text-text-muted hover:text-text-primary'
                       }`}
                     >
-                      <Moon size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <Moon size={12} strokeWidth={1.75} />
                     </button>
                     <button
                       type="button"
@@ -1658,109 +2309,202 @@ export const App: React.FC = () => {
                         sky === 'day' ? 'bg-active text-text-primary' : 'text-text-muted hover:text-text-primary'
                       }`}
                     >
-                      <Sun size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <Sun size={12} strokeWidth={1.75} />
                     </button>
                   </div>
 
-                  <div className="hidden items-center gap-0.5 rounded-lg border border-border-default bg-surface/90 p-1 sm:flex">
+                  <div className="hidden items-center gap-0.5 rounded-lg border border-border-default bg-surface/90 p-1 backdrop-blur-sm sm:flex">
                     <button
                       type="button"
                       onClick={() => setShowEngineering((v) => !v)}
-                      title="Couche GNC (Grille / Plan LCvx / Traces) [E]"
-                      className={`flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors ${
+                      title="Couche GNC (Grille / Cône / Plan LCvx) [E]"
+                      className={`flex h-6 items-center gap-1 rounded px-1.5 text-[10.5px] font-medium transition-colors ${
                         showEngineering ? 'bg-accent-muted text-text-primary' : 'text-text-muted hover:text-text-primary'
                       }`}
                     >
-                      <Grid size={12} strokeWidth={1.75} aria-hidden="true" />
+                      <Grid size={11} strokeWidth={1.75} />
                       <span>GNC</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowGhostEskf((v) => !v)}
                       title="Fantôme ESKF & Ellipsoïde 3σ [G]"
-                      className={`flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors ${
+                      className={`flex h-6 items-center gap-1 rounded px-1.5 text-[10.5px] font-medium transition-colors ${
                         showGhostEskf ? 'bg-accent-muted text-text-primary' : 'text-text-muted hover:text-text-primary'
                       }`}
                     >
-                      <Eye size={12} strokeWidth={1.75} aria-hidden="true" />
+                      <Eye size={11} strokeWidth={1.75} />
                       <span>ESKF</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowVectors((v) => !v)}
-                      title="Vecteurs Vent & Aéro [V]"
-                      className={`flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors ${
+                      title="Vecteurs Vent, Aéro, Vitesse & Poussée [V]"
+                      className={`flex h-6 items-center justify-center rounded px-1.5 text-[10.5px] font-medium transition-colors ${
                         showVectors ? 'bg-accent-muted text-text-primary' : 'text-text-muted hover:text-text-primary'
                       }`}
                     >
-                      <Compass size={12} strokeWidth={1.75} aria-hidden="true" />
+                      <Compass size={11} strokeWidth={1.75} />
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowMcBundle((v) => !v)}
                       title="Faisceau 3D Monte-Carlo 100×"
-                      className={`flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors ${
+                      className={`flex h-6 items-center gap-1 rounded px-1.5 text-[10.5px] font-medium transition-colors ${
                         showMcBundle ? 'bg-accent-muted text-text-primary' : 'text-text-muted hover:text-text-primary'
                       }`}
                     >
-                      <Crosshair size={12} strokeWidth={1.75} aria-hidden="true" />
+                      <Crosshair size={11} strokeWidth={1.75} />
                       <span>MC</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPipEnabled((v) => !v)}
+                      title="Double Caméra Picture-in-Picture [P]"
+                      className={`flex h-6 items-center gap-1 rounded px-1.5 text-[10.5px] font-medium transition-colors ${
+                        pipEnabled ? 'bg-accent-muted text-text-primary' : 'text-text-muted hover:text-text-primary'
+                      }`}
+                    >
+                      <PictureInPicture2 size={11} strokeWidth={1.75} />
+                      <span>PiP</span>
                     </button>
                   </div>
 
-                  <div
-                    className="hidden items-center rounded-lg border border-border-default bg-surface/90 p-1 md:flex"
-                    role="group"
-                    aria-label="Qualité de rendu 3D"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const order: QualityPreset[] = ['cinema', 'balanced', 'performance'];
+                      setQuality(order[(order.indexOf(quality) + 1) % order.length]);
+                    }}
+                    title="Qualité de rendu 3D (cliquer pour basculer)"
+                    className="hidden h-8 items-center rounded-lg border border-border-default bg-surface/90 px-2 font-mono text-[10px] text-text-secondary backdrop-blur-sm hover:bg-hover hover:text-text-primary md:flex"
                   >
-                    {(
-                      [
-                        ['cinema', 'Cinéma'],
-                        ['balanced', 'Équilibré'],
-                        ['performance', 'Perf'],
-                      ] as Array<[QualityPreset, string]>
-                    ).map(([q, label]) => (
-                      <button
-                        key={q}
-                        type="button"
-                        onClick={() => setQuality(q)}
-                        className={`h-6 rounded px-2 text-[11px] font-medium transition-colors ${
-                          quality === q ? 'bg-active text-text-primary' : 'text-text-muted hover:text-text-primary'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
+                    {quality === 'cinema' ? 'HD' : quality === 'balanced' ? 'STD' : 'PERF'}
+                  </button>
 
                   <button
                     type="button"
                     onClick={() => setCinemaMode((v) => !v)}
                     title={cinemaMode ? 'Quitter Mode Cinéma (F / Esc)' : 'Mode Cinéma Plein Écran (F)'}
                     aria-label={cinemaMode ? 'Quitter Mode Cinéma' : 'Activer Mode Cinéma'}
-                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-border-default bg-surface/90 text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-border-default bg-surface/90 text-text-secondary backdrop-blur-sm transition-colors hover:bg-hover hover:text-text-primary"
                   >
-                    {cinemaMode ? (
-                      <Minimize2 size={13} strokeWidth={1.75} aria-hidden="true" />
-                    ) : (
-                      <Maximize2 size={13} strokeWidth={1.75} aria-hidden="true" />
-                    )}
+                    {cinemaMode ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
                   </button>
                 </div>
               </div>
             )}
 
+            {/* Optical Zoom Pill in Pont (Pad) Camera Mode (also works via mouse wheel / double-click reset) */}
+            {cameraMode === 'pad' && !cinemaMode && (
+              <div
+                className={`pointer-events-auto absolute z-25 flex items-center gap-1 rounded-lg border border-border-default bg-surface/90 p-1 font-mono text-[10.5px] backdrop-blur-md ${
+                  isWebcast ? 'top-14 right-4' : 'bottom-3 right-3'
+                }`}
+                style={!isWebcast && prefs.visibleModules.fpsMonitor ? { bottom: 38 } : undefined}
+              >
+                <button
+                  type="button"
+                  onClick={() => setPadZoom((z) => Math.max(0.5, Number((z / 1.25).toFixed(2))))}
+                  title="Dézoomer caméra Pont (ou molette bas)"
+                  aria-label="Dézoomer caméra Pont"
+                  className="flex h-6 w-6 items-center justify-center rounded bg-elevated text-text-secondary hover:bg-hover hover:text-text-primary"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPadZoom(1.0)}
+                  title="Réinitialiser zoom optique Pont (1.0× · double-clic sur la scène)"
+                  className="h-6 rounded px-2 tabular-nums text-text-primary hover:bg-hover"
+                >
+                  PONT {padZoom.toFixed(1)}×
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPadZoom((z) => Math.min(5.0, Number((z * 1.25).toFixed(2))))}
+                  title="Zoomer caméra Pont (ou molette haut)"
+                  aria-label="Zoomer caméra Pont"
+                  className="flex h-6 w-6 items-center justify-center rounded bg-elevated text-text-secondary hover:bg-hover hover:text-text-primary"
+                >
+                  +
+                </button>
+              </div>
+            )}
+
+            {/* Startup / Refresh Centered 3D Welcome CTA -> Opens Mission Studio */}
+            {showWelcomeCta && !studioOpen && !settingsOpen && !paletteOpen && !cinemaMode && (
+              <div className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center p-4">
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    setStudioInitialTab('profiles');
+                    setStudioOpen(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setStudioInitialTab('profiles');
+                      setStudioOpen(true);
+                    }
+                  }}
+                  className="group pointer-events-auto relative flex max-w-[400px] cursor-pointer flex-col items-center rounded-xl border border-white/15 bg-black/78 px-7 py-5 text-center shadow-2xl backdrop-blur-md transition-all hover:border-accent/80 hover:bg-black/86 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <button
+                    type="button"
+                    aria-label="Fermer l'invite"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowWelcomeCta(false);
+                    }}
+                    className="absolute top-2.5 right-2.5 flex h-6 w-6 items-center justify-center rounded text-text-muted opacity-70 transition-colors hover:bg-white/10 hover:text-white hover:opacity-100"
+                  >
+                    <X size={13} />
+                  </button>
+                  <div className="mb-1.5 flex items-center gap-1.5 font-mono text-[10px] tracking-[0.18em] text-accent uppercase">
+                    <SlidersHorizontal size={11} strokeWidth={2} />
+                    <span>Mission Studio · 6-DoF SIL</span>
+                  </div>
+                  <div className="text-[16px] font-semibold tracking-tight text-white">
+                    Choisissez un profil de rentrée
+                  </div>
+                  <p className="mt-1 text-[12px] text-slate-300">
+                    Cliquez pour ouvrir le Mission Studio, configurer vos ergols, Grid Fins ou Entry Burn et lancer le vol
+                  </p>
+                  <div className="mt-3.5 inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-[12px] font-semibold text-accent-fg transition-colors group-hover:bg-accent-hover">
+                    <Play size={11} fill="currentColor" />
+                    <span>Ouvrir le Mission Studio</span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Non-intrusive Start CTA when Engineer Mode starts paused on showcase frame (hidden when startup prompt is up) */}
+            {!showWelcomeCta && !isWebcast && !cinemaMode && !isPlaying && isReplay && replayIdx > 0 && replayIdx < replayFrames.length - 1 && (
+              <div className="pointer-events-none absolute right-0 bottom-4 left-0 flex justify-center">
+                <button
+                  type="button"
+                  onClick={wsConnected ? handleStartLive : handleTogglePlay}
+                  className="pointer-events-auto flex h-8 items-center gap-2 rounded-full bg-accent px-4 text-[12px] font-semibold text-accent-fg shadow-lg transition-colors hover:bg-accent-hover"
+                >
+                  <Play size={12} fill="currentColor" />
+                  <span>{wsConnected ? 'Lancer le vol SIL en direct' : 'Démarrer le replay 3D'}</span>
+                </button>
+              </div>
+            )}
+
             {/* Optional WebGL FPS / Frame-Time Monitor */}
             {prefs.visibleModules.fpsMonitor && (
-              <div className="pointer-events-none absolute right-2.5 bottom-2.5 rounded-md border border-border-default bg-surface/85 px-2 py-1 font-mono text-[10.5px] tabular-nums text-text-secondary">
+              <div className="pointer-events-none absolute right-2.5 bottom-2.5 z-30 rounded-md border border-border-default bg-surface/85 px-2 py-1 font-mono text-[10.5px] tabular-nums text-text-secondary">
                 {fpsStats.fps.toFixed(0)} FPS · {fpsStats.ms.toFixed(1)} ms
               </div>
             )}
 
-            {/* Minimal Webcast HUD in Cinema Mode */}
-            {cinemaMode && currentFrame && (
+            {/* Minimal HUD in Engineer Cinema Mode */}
+            {!isWebcast && cinemaMode && currentFrame && (
               <div className="pointer-events-none absolute right-0 bottom-5 left-0 flex justify-center px-4">
-                <div className="pointer-events-auto flex items-center gap-5 rounded-xl border border-border-default bg-surface/85 px-5 py-2.5 font-mono tabular-nums">
+                <div className="pointer-events-auto flex items-center gap-5 rounded-xl border border-border-default bg-surface/85 px-5 py-2.5 font-mono tabular-nums backdrop-blur-md">
                   <div>
                     <div className="text-[9.5px] uppercase text-text-muted">ALTITUDE</div>
                     <div className="text-[16px] font-semibold text-text-primary">
@@ -1809,7 +2553,7 @@ export const App: React.FC = () => {
 
             {/* Drag & Drop Overlay */}
             {dragOver && (
-              <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-accent bg-canvas/85">
+              <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-xl border-2 border-dashed border-accent bg-canvas/85">
                 <div className="text-center">
                   <div className="text-[14px] font-semibold text-text-primary">
                     Déposez un vol, un profil de mission ou un Monte-Carlo (.json)
@@ -1822,29 +2566,29 @@ export const App: React.FC = () => {
             )}
           </div>
 
-          {!cinemaMode && prefs.visibleModules.phaseTimeline && (
+          {!isWebcast && !cinemaMode && prefs.visibleModules.phaseTimeline && (
             <MissionTimeline
               mode={currentFrame?.fsw.mode || 'STANDBY'}
               isReplay={isReplay}
               isPlaying={isPlaying}
-              frames={isReplay ? replayFrames : history}
-              currentIdx={isReplay ? replayIdx : Math.max(0, history.length - 1)}
+              frames={fullFrames}
+              currentIdx={activeIdx}
               markers={markers}
-              onSeek={(idx) => setReplayPosition(replayFrames, idx, false)}
-              onStep={(delta) => setReplayPosition(replayFrames, replayIdx + delta, false)}
+              onSeek={handleSeekFrame}
+              onStep={(delta) => handleSeekFrame(activeIdx + delta)}
               onTogglePlay={handleTogglePlay}
             />
           )}
         </main>
 
-        {!cinemaMode && rightOpen && (
-          <aside className="hidden w-[360px] shrink-0 border-l border-border-default bg-surface xl:block">
+        {!isWebcast && !cinemaMode && rightOpen && (
+          <aside className="hidden w-[364px] shrink-0 border-l border-border-default bg-surface xl:block">
             {rightPanelContent}
           </aside>
         )}
 
         {/* Mobile Left Drawer */}
-        {mobileLeftOpen && (
+        {!isWebcast && mobileLeftOpen && (
           <div
             className="fixed inset-0 z-30 flex bg-canvas/70 lg:hidden"
             onMouseDown={(e) => {
@@ -1881,7 +2625,7 @@ export const App: React.FC = () => {
         )}
 
         {/* Mobile Right Drawer */}
-        {mobileRightOpen && (
+        {!isWebcast && mobileRightOpen && (
           <div
             className="fixed inset-0 z-30 flex justify-end bg-canvas/70 xl:hidden"
             onMouseDown={(e) => {
@@ -1906,13 +2650,61 @@ export const App: React.FC = () => {
         )}
       </div>
 
+      {/* ===================== KEYBOARD SHORTCUTS OVERLAY (?) ===================== */}
+      {shortcutsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/75 px-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Raccourcis clavier"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setShortcutsOpen(false);
+          }}
+        >
+          <div className="w-full max-w-[440px] overflow-hidden rounded-xl border border-border-strong bg-elevated">
+            <div className="flex h-11 items-center justify-between border-b border-border-default px-4">
+              <span className="text-[13px] font-semibold text-text-primary">Raccourcis Clavier (AZERTY / QWERTY)</span>
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(false)}
+                className="text-text-muted hover:text-text-primary"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="divide-y divide-border-subtle p-3 text-[12px]">
+              {[
+                ['W', 'Basculer Webcast SpaceX / Ingénieur GNC'],
+                ['Espace', 'Lecture / Pause'],
+                ['R', 'Lancer / Relancer le vol'],
+                ['1 – 6', 'Changer de caméra (Auto, Pont, Bord, Suivi, Tuyère, Libre)'],
+                ['P', 'Activer / Masquer Double Caméra PiP'],
+                ['Shift + Clic', 'Déporter la cible LCvx directement dans la scène 3D'],
+                ['← / →', 'Image précédente / suivante (Replay)'],
+                ['M', 'Activer / Couper audio moteur 60 FPS'],
+                ['E / G / V', 'Afficher GNC / Fantôme ESKF / Vecteurs 3D'],
+                ['F', 'Mode Cinéma plein écran'],
+                ['Ctrl + K', 'Palette de commandes'],
+                ['Ctrl + ,', 'Paramètres du logiciel'],
+              ].map(([k, desc]) => (
+                <div key={k} className="flex items-center justify-between gap-3 py-1.5">
+                  <span className="text-text-secondary">{desc}</span>
+                  <kbd className="kbd-badge shrink-0">{k}</kbd>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ===================== MODALS ===================== */}
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} items={commandItems} />
       <MissionStudioModal
         open={studioOpen}
+        initialTab={studioInitialTab}
         onClose={() => setStudioOpen(false)}
         mission={mission}
-        onChange={setMission}
+        onChange={updateMissionProfile}
         customProfiles={customProfiles}
         onSaveProfile={saveCustomProfile}
         onDeleteProfile={deleteCustomProfile}
@@ -1925,10 +2717,28 @@ export const App: React.FC = () => {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         prefs={prefs}
-        onChange={setPrefs}
+        onChange={(next) => {
+          setPrefs(next);
+          if (next.uiMode !== prefs.uiMode) setUiMode(next.uiMode);
+          if (next.simulation.defaultCamera !== prefs.simulation.defaultCamera) {
+            setCameraMode(next.simulation.defaultCamera);
+          }
+          if (next.simulation.defaultSky !== prefs.simulation.defaultSky) {
+            setSky(next.simulation.defaultSky);
+          }
+          if (next.simulation.defaultQuality !== prefs.simulation.defaultQuality) {
+            setQuality(next.simulation.defaultQuality);
+          }
+          if (next.simulation.defaultSpeed !== prefs.simulation.defaultSpeed) {
+            handleSpeedChange(next.simulation.defaultSpeed);
+          }
+        }}
         onReset={resetPreferences}
         wsConnected={wsConnected}
         onReconnect={() => setWsAttempt((a) => a + 1)}
+        gpuRenderer={gpuRenderer}
+        fpsStats={fpsStats}
+        onTestAudio={() => audioRef.current?.playTestTone()}
       />
       <InstallModal
         open={installModalOpen}

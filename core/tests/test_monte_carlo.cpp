@@ -23,4 +23,9 @@ TEST(MonteCarlo, BitForBitReproducibleAndHighSuccessRate) {
 
     EXPECT_GE(s1.success_rate_pct, 85.0) << "Success rate too low: " << s1.success_rate_pct << "%";
     EXPECT_LT(s1.cep95_m, 5.0);
+
+    // Verify deterministic single-run 3D replay matches campaign run bit-for-bit
+    const auto rep = sil::MonteCarloEngine::replay_single_run(sc, mcc, 7);
+    EXPECT_NEAR(rep.outcome.pos_error_m, s1.runs[7].outcome.pos_error_m, 1e-12);
+    EXPECT_GT(rep.frames.size(), 50u);
 }

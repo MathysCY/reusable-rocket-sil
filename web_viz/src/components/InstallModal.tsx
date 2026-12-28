@@ -111,7 +111,7 @@ export const InstallModal: React.FC<InstallModalProps> = ({
             <button
               type="button"
               onClick={() => void onTriggerNativeInstall()}
-              className="flex h-8 items-center gap-1.5 rounded-md bg-accent px-3.5 text-[12px] font-medium text-white transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="flex h-8 items-center gap-1.5 rounded-md bg-accent px-3.5 text-[12px] font-medium text-accent-fg transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               <Download size={13} strokeWidth={1.75} aria-hidden="true" />
               <span>Installer sur cet appareil</span>

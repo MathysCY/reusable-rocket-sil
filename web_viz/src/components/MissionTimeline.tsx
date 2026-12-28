@@ -14,7 +14,7 @@ interface MissionTimelineProps {
   onTogglePlay: () => void;
 }
 
-const PHASES = [
+const BASE_PHASES = [
   { key: 'COAST_DESCENT', label: 'Balistique' },
   { key: 'POWERED_DESCENT', label: 'Freinage' },
   { key: 'TERMINAL_GUIDANCE', label: 'Terminal' },
@@ -22,10 +22,31 @@ const PHASES = [
   { key: 'LANDED', label: 'Posé' },
 ];
 
-function getPhaseIndex(mode: string): number {
+const ENTRY_PHASES = [
+  { key: 'ENTRY_BURN', label: 'Entry Burn' },
+  ...BASE_PHASES,
+];
+
+const RTLS_SPACE_PHASES = [
+  { key: 'STAGE_SEP', label: 'MECO/Sep' },
+  { key: 'FLIP_MANEUVER', label: 'Flip 180°' },
+  { key: 'BOOSTBACK_BURN', label: 'Boostback' },
+  { key: 'EXOATMO_COAST', label: 'Apogée' },
+  { key: 'ENTRY_BURN', label: 'Entry Burn' },
+  { key: 'COAST_DESCENT', label: 'Grid Fins' },
+  { key: 'POWERED_DESCENT', label: 'Hoverslam' },
+  { key: 'LANDED', label: 'Posé LZ-1' },
+];
+
+function getPhaseIndex(mode: string, phases: typeof BASE_PHASES): number {
   if (mode === 'BOOST_HOP') return 0;
-  const idx = PHASES.findIndex((p) => p.key === mode);
-  return idx >= 0 ? idx : -1;
+  const idx = phases.findIndex((p) => p.key === mode);
+  if (idx >= 0) return idx;
+  if (mode === 'TERMINAL_GUIDANCE' || mode === 'TOUCHDOWN_SHUTDOWN') {
+    const pwr = phases.findIndex((p) => p.key === 'POWERED_DESCENT');
+    if (pwr >= 0) return pwr;
+  }
+  return -1;
 }
 
 export const MissionTimeline: React.FC<MissionTimelineProps> = ({
@@ -39,7 +60,15 @@ export const MissionTimeline: React.FC<MissionTimelineProps> = ({
   onStep,
   onTogglePlay,
 }) => {
-  const activePhase = getPhaseIndex(mode);
+  const isSpaceRtls =
+    mode === 'STAGE_SEP' ||
+    mode === 'FLIP_MANEUVER' ||
+    mode === 'BOOSTBACK_BURN' ||
+    mode === 'EXOATMO_COAST' ||
+    frames.some((fr) => fr.fsw.mode === 'STAGE_SEP' || fr.fsw.mode === 'BOOSTBACK_BURN');
+  const hasEntryBurn = mode === 'ENTRY_BURN' || frames.some((fr) => fr.fsw.mode === 'ENTRY_BURN');
+  const PHASES = isSpaceRtls ? RTLS_SPACE_PHASES : hasEntryBurn ? ENTRY_PHASES : BASE_PHASES;
+  const activePhase = getPhaseIndex(mode, PHASES);
   const total = frames.length;
   const currentT = total > 0 ? frames[Math.min(currentIdx, total - 1)].t : 0;
   const maxT = total > 0 ? frames[total - 1].t : 0;
@@ -98,8 +127,8 @@ export const MissionTimeline: React.FC<MissionTimelineProps> = ({
         </div>
       </div>
 
-      {/* Interactive Scrubber with auto-detected event markers */}
-      {isReplay && total > 1 && (
+      {/* Interactive Scrubber with auto-detected event markers (available during & after EVERY flight!) */}
+      {total > 1 && (
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-0.5">
             <button
@@ -153,9 +182,11 @@ export const MissionTimeline: React.FC<MissionTimelineProps> = ({
                   ? 'bg-status-danger'
                   : m.kind === 'touchdown'
                     ? 'bg-status-ok'
-                    : m.kind === 'ignition'
+                    : m.kind === 'ignition' || m.kind === 'entry_burn' || m.kind === 'boostback'
                       ? 'bg-status-warn'
-                      : 'bg-accent';
+                      : m.kind === 'sonic_boom' || m.kind === 'flip'
+                        ? 'bg-white'
+                        : 'bg-accent';
               return (
                 <button
                   key={`${m.kind}-${m.index}`}

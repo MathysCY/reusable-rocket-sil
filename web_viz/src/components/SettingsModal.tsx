@@ -9,12 +9,16 @@ import {
   Settings,
   Sliders,
   Upload,
+  Volume2,
   Wifi,
   X,
 } from 'lucide-react';
 import {
   AccentPreset,
   AppPreferences,
+  CameraMode,
+  QualityPreset,
+  SkyPreset,
   ThemePreset,
   VisibleCharts,
   VisibleModules,
@@ -28,14 +32,18 @@ interface SettingsModalProps {
   onReset: () => void;
   wsConnected: boolean;
   onReconnect: () => void;
+  gpuRenderer?: string;
+  fpsStats?: { fps: number; ms: number };
+  onTestAudio?: () => void;
 }
 
-type SettingsTab = 'appearance' | 'modules' | 'render3d' | 'system';
+type SettingsTab = 'appearance' | 'modules' | 'render3d' | 'audioSim' | 'system';
 
 const THEMES: Array<{ key: ThemePreset; label: string; desc: string; swatchBg: string; swatchSurf: string }> = [
   { key: 'obsidian', label: 'Obsidian Pro', desc: 'Charbon mat équilibré', swatchBg: '#090a0c', swatchSurf: '#111317' },
-  { key: 'carbon', label: 'Carbon OLED', desc: 'Noir profond haute contraste', swatchBg: '#040506', swatchSurf: '#0b0c0e' },
+  { key: 'carbon', label: 'Carbon OLED', desc: 'Noir pur haut contraste', swatchBg: '#040506', swatchSurf: '#0b0c0e' },
   { key: 'graphite', label: 'Graphite Studio', desc: 'Ardoise technique douce', swatchBg: '#101216', swatchSurf: '#181c22' },
+  { key: 'midnight', label: 'Starbase Navy', desc: 'Bleu nuit avionique', swatchBg: '#050811', swatchSurf: '#0b101d' },
 ];
 
 const ACCENTS: Array<{ key: AccentPreset; label: string; hex: string }> = [
@@ -50,7 +58,7 @@ const MODULE_LABELS: Array<{ key: keyof VisibleModules; label: string; hint: str
   { key: 'adi', label: 'Horizon Artificiel (ADI)', hint: 'Indicateur vectoriel pitch / roll' },
   { key: 'tvcScope', label: 'Scope Cardan TVC', hint: 'Déflexion réelle vs commandée δy / δz' },
   { key: 'propellantBar', label: 'Jauge Ergols & Δv', hint: 'Carburant restant et Δv Tsiolkovski' },
-  { key: 'secondaryTelemetry', label: 'Table Télémétrie Avancée', hint: 'TWR, débit, Mach, AoA, biais IMU, NIS' },
+  { key: 'secondaryTelemetry', label: 'Table Télémétrie Avancée', hint: 'Propulsion, Aéro Grid Fins & ESKF/ECOS' },
   { key: 'liveFaults', label: 'Panneau Perturbations Live', hint: 'Rafale, GNSS, Radar, TVC, Poussée, Divert' },
   { key: 'eventLog', label: 'Journal Événements', hint: 'Flux horodaté des événements SIL' },
   { key: 'phaseTimeline', label: 'Frise Phases Mission', hint: 'Stepper et curseur temporel en bas' },
@@ -66,6 +74,9 @@ const CHART_LABELS: Array<{ key: keyof VisibleCharts; label: string }> = [
   { key: 'tvcAtt', label: 'Cardan TVC & Inclinaison' },
   { key: 'aeroMach', label: 'Aéro : Max-Q, Mach & AoA' },
   { key: 'loadsContact', label: 'Charge G & Effort Contact Jambes (kN)' },
+  { key: 'qAlphaThermal', label: 'Aérothermique : Q·α & Température Grid Fins (°C)' },
+  { key: 'eskfNees', label: 'Cohérence ESKF NEES χ²(3) & Caméra Optique TRN' },
+  { key: 'propInternal', label: 'Plant 400 Hz : Chambre Pc, Hydraulique (bar) & POGO (g)' },
 ];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -76,6 +87,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onReset,
   wsConnected,
   onReconnect,
+  gpuRenderer,
+  fpsStats,
+  onTestAudio,
 }) => {
   const [tab, setTab] = useState<SettingsTab>('appearance');
   const [confirmReset, setConfirmReset] = useState(false);
@@ -108,6 +122,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
   };
 
+  const setAllModules = (val: boolean) => {
+    onChange({
+      ...prefs,
+      visibleModules: {
+        adi: val,
+        tvcScope: val,
+        propellantBar: val,
+        secondaryTelemetry: val,
+        liveFaults: val,
+        eventLog: val,
+        phaseTimeline: true,
+        viewportBar: true,
+        fpsMonitor: prefs.visibleModules.fpsMonitor,
+      },
+    });
+  };
+
   const exportPrefs = () => {
     const blob = new Blob([JSON.stringify(prefs, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -126,6 +157,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         onChange({
           ...prefs,
           ...parsed,
+          audioMix: { ...prefs.audioMix, ...(parsed.audioMix || {}) },
+          simulation: { ...prefs.simulation, ...(parsed.simulation || {}) },
           visibleModules: { ...prefs.visibleModules, ...(parsed.visibleModules || {}) },
           visibleCharts: { ...prefs.visibleCharts, ...(parsed.visibleCharts || {}) },
           render3d: { ...prefs.render3d, ...(parsed.render3d || {}) },
@@ -142,7 +175,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { key: 'appearance', label: 'Style & Thème', icon: Palette },
     { key: 'modules', label: 'Affichage & Modules', icon: Eye },
     { key: 'render3d', label: 'Rendu 3D & Caméra', icon: Sliders },
-    { key: 'system', label: 'SIL & Préférences', icon: Cpu },
+    { key: 'audioSim', label: 'Audio & Simulation', icon: Volume2 },
+    { key: 'system', label: 'Système & SIL', icon: Cpu },
   ];
 
   return (
@@ -150,12 +184,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/80 p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
-      aria-label="Paramètres du Control Room"
+      aria-label="Paramètres du logiciel"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex h-[min(620px,90dvh)] w-full max-w-[780px] flex-col overflow-hidden rounded-xl border border-border-strong bg-surface">
+      <div className="flex h-[min(650px,92dvh)] w-full max-w-[820px] flex-col overflow-hidden rounded-xl border border-border-strong bg-surface">
         {/* Header */}
         <div className="flex h-11 shrink-0 items-center justify-between border-b border-border-default px-4">
           <div className="flex items-center gap-2">
@@ -175,7 +209,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Body */}
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-          <nav className="flex shrink-0 gap-1 overflow-x-auto border-b border-border-default bg-canvas p-2 sm:w-[196px] sm:flex-col sm:border-r sm:border-b-0">
+          <nav className="flex shrink-0 gap-1 overflow-x-auto border-b border-border-default bg-canvas p-2 sm:w-[204px] sm:flex-col sm:border-r sm:border-b-0">
             {tabs.map((t) => {
               const Icon = t.icon;
               const active = tab === t.key;
@@ -201,9 +235,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="space-y-5">
                 <div>
                   <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-text-muted">
+                    Mode d'interface actif
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-border-default bg-canvas p-1">
+                    <button
+                      type="button"
+                      onClick={() => onChange({ ...prefs, uiMode: 'engineer' })}
+                      className={`h-8 rounded-md text-[12px] font-medium transition-colors ${
+                        prefs.uiMode === 'engineer'
+                          ? 'bg-active text-text-primary'
+                          : 'text-text-muted hover:text-text-primary'
+                      }`}
+                    >
+                      Détails GNC (Défaut)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChange({ ...prefs, uiMode: 'webcast' })}
+                      className={`h-8 rounded-md text-[12px] font-medium transition-colors ${
+                        prefs.uiMode === 'webcast'
+                          ? 'bg-active text-text-primary'
+                          : 'text-text-muted hover:text-text-primary'
+                      }`}
+                    >
+                      Diffusion SpaceX (Webcast)
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-text-muted">
                     Surface sombre
                   </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <div className="grid grid-cols-2 gap-2">
                     {THEMES.map((th) => {
                       const active = prefs.theme === th.key;
                       return (
@@ -217,7 +281,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               : 'border-border-default bg-elevated hover:border-border-strong'
                           }`}
                         >
-                          <div className="mb-2 flex h-7 overflow-hidden rounded border border-border-default">
+                          <div className="mb-2 flex h-6 overflow-hidden rounded border border-border-default">
                             <span className="flex-1" style={{ backgroundColor: th.swatchBg }} />
                             <span className="flex-1" style={{ backgroundColor: th.swatchSurf }} />
                           </div>
@@ -258,7 +322,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="grid grid-cols-2 gap-3">
                   <div>
                     <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
                       Géométrie / Rayons
@@ -313,7 +377,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div>
                     <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
-                      Unités
+                      Unités télémétrie
                     </div>
                     <div className="grid grid-cols-2 gap-1 rounded-md border border-border-default bg-canvas p-1">
                       <button
@@ -323,7 +387,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           prefs.units === 'si' ? 'bg-active text-text-primary' : 'text-text-muted'
                         }`}
                       >
-                        SI (m/s)
+                        SI (m/s · kg)
                       </button>
                       <button
                         type="button"
@@ -332,7 +396,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           prefs.units === 'flight' ? 'bg-active text-text-primary' : 'text-text-muted'
                         }`}
                       >
-                        Vol (km/h)
+                        Vol (km/h · t)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
+                      Précision numérique
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 rounded-md border border-border-default bg-canvas p-1">
+                      <button
+                        type="button"
+                        onClick={() => onChange({ ...prefs, telemetryDecimals: 1 })}
+                        className={`h-7 rounded font-mono text-[11.5px] font-medium ${
+                          prefs.telemetryDecimals === 1 ? 'bg-active text-text-primary' : 'text-text-muted'
+                        }`}
+                      >
+                        0.1 (Rapide)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChange({ ...prefs, telemetryDecimals: 2 })}
+                        className={`h-7 rounded font-mono text-[11.5px] font-medium ${
+                          prefs.telemetryDecimals === 2 ? 'bg-active text-text-primary' : 'text-text-muted'
+                        }`}
+                      >
+                        0.01 (GNC)
                       </button>
                     </div>
                   </div>
@@ -344,8 +434,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {tab === 'modules' && (
               <div className="space-y-4">
                 <div>
-                  <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-text-muted">
-                    Éléments de l'espace de travail
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="text-[11px] font-medium uppercase tracking-wider text-text-muted">
+                      Éléments de l'espace de travail
+                    </span>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setAllModules(true)}
+                        className="rounded border border-border-default bg-elevated px-2 py-0.5 text-[10.5px] text-text-secondary hover:bg-hover hover:text-text-primary"
+                      >
+                        Tout afficher
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAllModules(false)}
+                        className="rounded border border-border-default bg-elevated px-2 py-0.5 text-[10.5px] text-text-secondary hover:bg-hover hover:text-text-primary"
+                      >
+                        Épuré
+                      </button>
+                    </div>
                   </div>
                   <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-default bg-elevated">
                     {MODULE_LABELS.map((m) => (
@@ -395,52 +503,164 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {/* TAB 3: 3D RENDERING & CAMERA */}
             {tab === 'render3d' && (
               <div className="space-y-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="rounded-lg border border-border-default bg-elevated p-3">
+                    <div className="mb-1 flex justify-between text-[12px]">
+                      <label htmlFor="set-fov" className="font-medium text-text-primary">
+                        Champ de vision caméra (FOV)
+                      </label>
+                      <span className="font-mono tabular-nums text-text-secondary">{prefs.render3d.fov}°</span>
+                    </div>
+                    <input
+                      id="set-fov"
+                      type="range"
+                      min={32}
+                      max={64}
+                      step={2}
+                      value={prefs.render3d.fov}
+                      onChange={(e) =>
+                        onChange({
+                          ...prefs,
+                          render3d: { ...prefs.render3d, fov: Number(e.target.value) },
+                        })
+                      }
+                      className="pro-range w-full"
+                    />
+                  </div>
+
+                  <div className="rounded-lg border border-border-default bg-elevated p-3">
+                    <div className="mb-1 flex justify-between text-[12px]">
+                      <label htmlFor="set-shake" className="font-medium text-text-primary">
+                        Tremblement acoustique caméra
+                      </label>
+                      <span className="font-mono tabular-nums text-text-secondary">{prefs.render3d.cameraShake} %</span>
+                    </div>
+                    <input
+                      id="set-shake"
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={prefs.render3d.cameraShake}
+                      onChange={(e) =>
+                        onChange({
+                          ...prefs,
+                          render3d: { ...prefs.render3d, cameraShake: Number(e.target.value) },
+                        })
+                      }
+                      className="pro-range w-full"
+                    />
+                  </div>
+                </div>
+
                 <div className="rounded-lg border border-border-default bg-elevated p-3.5">
                   <div className="mb-1 flex justify-between text-[12.5px]">
-                    <label htmlFor="set-fov" className="font-medium text-text-primary">
-                      Champ de vision caméra (FOV)
+                    <label htmlFor="set-bloom" className="font-medium text-text-primary">
+                      Intensité Bloom &amp; Halo Plume Moteur
                     </label>
-                    <span className="font-mono tabular-nums text-text-secondary">{prefs.render3d.fov}°</span>
+                    <span className="font-mono tabular-nums text-text-secondary">{prefs.render3d.bloomIntensity} %</span>
                   </div>
                   <input
-                    id="set-fov"
+                    id="set-bloom"
                     type="range"
-                    min={32}
-                    max={64}
-                    step={2}
-                    value={prefs.render3d.fov}
+                    min={0}
+                    max={150}
+                    step={5}
+                    value={prefs.render3d.bloomIntensity}
                     onChange={(e) =>
                       onChange({
                         ...prefs,
-                        render3d: { ...prefs.render3d, fov: Number(e.target.value) },
+                        render3d: { ...prefs.render3d, bloomIntensity: Number(e.target.value) },
                       })
                     }
                     className="pro-range w-full"
                   />
                 </div>
 
-                <div className="rounded-lg border border-border-default bg-elevated p-3.5">
-                  <div className="mb-1 flex justify-between text-[12.5px]">
-                    <label htmlFor="set-shake" className="font-medium text-text-primary">
-                      Tremblement acoustique caméra (Pad / Tuyère)
-                    </label>
-                    <span className="font-mono tabular-nums text-text-secondary">{prefs.render3d.cameraShake} %</span>
+                {/* Default Camera, Sky & Quality */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
+                      Caméra par défaut
+                    </div>
+                    <select
+                      value={prefs.simulation.defaultCamera}
+                      onChange={(e) =>
+                        onChange({
+                          ...prefs,
+                          simulation: { ...prefs.simulation, defaultCamera: e.target.value as CameraMode },
+                        })
+                      }
+                      className="h-8 w-full rounded-md border border-border-default bg-elevated px-2 text-[12px] text-text-primary focus:border-accent focus:outline-none"
+                    >
+                      <option value="director">Auto-Réalisateur</option>
+                      <option value="pad">Pont (Zoom optique)</option>
+                      <option value="onboard">Bord (Grid Fins)</option>
+                      <option value="track">Suivi Orbite</option>
+                      <option value="nozzle">Tuyère &amp; Jambes</option>
+                      <option value="free">Caméra Libre</option>
+                    </select>
                   </div>
-                  <input
-                    id="set-shake"
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={prefs.render3d.cameraShake}
-                    onChange={(e) =>
-                      onChange({
-                        ...prefs,
-                        render3d: { ...prefs.render3d, cameraShake: Number(e.target.value) },
-                      })
-                    }
-                    className="pro-range w-full"
-                  />
+
+                  <div>
+                    <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
+                      Ciel au démarrage
+                    </div>
+                    <div className="grid grid-cols-3 gap-1 rounded-md border border-border-default bg-canvas p-1">
+                      {(
+                        [
+                          ['golden', 'Crépusc.'],
+                          ['day', 'Jour'],
+                          ['night', 'Nuit'],
+                        ] as Array<[SkyPreset, string]>
+                      ).map(([k, lbl]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() =>
+                            onChange({ ...prefs, simulation: { ...prefs.simulation, defaultSky: k } })
+                          }
+                          className={`h-6 rounded text-[10.5px] font-medium ${
+                            prefs.simulation.defaultSky === k
+                              ? 'bg-active text-text-primary'
+                              : 'text-text-muted hover:text-text-primary'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
+                      Qualité WebGL
+                    </div>
+                    <div className="grid grid-cols-3 gap-1 rounded-md border border-border-default bg-canvas p-1">
+                      {(
+                        [
+                          ['cinema', 'HD'],
+                          ['balanced', 'STD'],
+                          ['performance', 'PERF'],
+                        ] as Array<[QualityPreset, string]>
+                      ).map(([k, lbl]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() =>
+                            onChange({ ...prefs, simulation: { ...prefs.simulation, defaultQuality: k } })
+                          }
+                          className={`h-6 rounded font-mono text-[10.5px] font-medium ${
+                            prefs.simulation.defaultQuality === k
+                              ? 'bg-active text-text-primary'
+                              : 'text-text-muted hover:text-text-primary'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
 
                 <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-default bg-elevated">
@@ -478,18 +698,225 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="h-4 w-4 accent-accent"
                     />
                   </label>
+                  <label className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 hover:bg-hover">
+                    <div>
+                      <div className="text-[12.5px] font-medium text-text-primary">Vignettage optique cinéma</div>
+                      <div className="text-[11px] text-text-muted">Assombrissement subtil des coins en mode HD / STD</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={prefs.render3d.vignetteEnabled}
+                      onChange={(e) =>
+                        onChange({
+                          ...prefs,
+                          render3d: { ...prefs.render3d, vignetteEnabled: e.target.checked },
+                        })
+                      }
+                      className="h-4 w-4 accent-accent"
+                    />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 hover:bg-hover">
+                    <div>
+                      <div className="text-[12.5px] font-medium text-text-primary">Réticule d'impact balistique (IIP)</div>
+                      <div className="text-[11px] text-text-muted">Cible ambre projetée au sol lorsque la couche GNC est active</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={prefs.render3d.showIipReticle}
+                      onChange={(e) =>
+                        onChange({
+                          ...prefs,
+                          render3d: { ...prefs.render3d, showIipReticle: e.target.checked },
+                        })
+                      }
+                      className="h-4 w-4 accent-accent"
+                    />
+                  </label>
                 </div>
               </div>
             )}
 
-            {/* TAB 4: SYSTEM, SIL BRIDGE & IMPORT/EXPORT */}
+            {/* TAB 4: AUDIO MIXER & SIMULATION WORKFLOW */}
+            {tab === 'audioSim' && (
+              <div className="space-y-4">
+                <div className="rounded-lg border border-border-default bg-elevated p-3.5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="text-[11px] font-medium uppercase tracking-wider text-text-muted">
+                      Mixeur Acoustique Spatialisé 60 FPS
+                    </div>
+                    {onTestAudio && (
+                      <button
+                        type="button"
+                        onClick={onTestAudio}
+                        className="rounded border border-border-default bg-surface px-2.5 py-1 text-[11px] font-medium text-text-primary hover:border-accent hover:bg-hover"
+                      >
+                        Tester l'audio
+                      </button>
+                    )}
+                  </div>
+
+                  <div>
+                    <div className="mb-1 flex justify-between text-[12.5px]">
+                      <label htmlFor="set-vol" className="font-medium text-text-primary">
+                        Volume principal
+                      </label>
+                      <span className="font-mono tabular-nums text-text-secondary">{prefs.audioVolume} %</span>
+                    </div>
+                    <input
+                      id="set-vol"
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={prefs.audioVolume}
+                      onChange={(e) => onChange({ ...prefs, audioVolume: Number(e.target.value) })}
+                      className="pro-range w-full"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 border-t border-border-subtle pt-3 sm:grid-cols-3">
+                    <div>
+                      <div className="mb-1 flex justify-between text-[11.5px]">
+                        <span className="text-text-secondary">Moteurs Merlin</span>
+                        <span className="font-mono text-text-primary">{prefs.audioMix.engine}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={130}
+                        step={5}
+                        value={prefs.audioMix.engine}
+                        onChange={(e) =>
+                          onChange({
+                            ...prefs,
+                            audioMix: { ...prefs.audioMix, engine: Number(e.target.value) },
+                          })
+                        }
+                        className="pro-range w-full"
+                      />
+                    </div>
+                    <div>
+                      <div className="mb-1 flex justify-between text-[11.5px]">
+                        <span className="text-text-secondary">Aéro &amp; Bang Sonique</span>
+                        <span className="font-mono text-text-primary">{prefs.audioMix.aero}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={130}
+                        step={5}
+                        value={prefs.audioMix.aero}
+                        onChange={(e) =>
+                          onChange({
+                            ...prefs,
+                            audioMix: { ...prefs.audioMix, aero: Number(e.target.value) },
+                          })
+                        }
+                        className="pro-range w-full"
+                      />
+                    </div>
+                    <div>
+                      <div className="mb-1 flex justify-between text-[11.5px]">
+                        <span className="text-text-secondary">RCS N2 &amp; Jambes</span>
+                        <span className="font-mono text-text-primary">{prefs.audioMix.rcs}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={130}
+                        step={5}
+                        value={prefs.audioMix.rcs}
+                        onChange={(e) =>
+                          onChange({
+                            ...prefs,
+                            audioMix: { ...prefs.audioMix, rcs: Number(e.target.value) },
+                          })
+                        }
+                        className="pro-range w-full"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-border-default bg-elevated p-3.5">
+                  <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-text-muted">
+                    Vitesse de simulation par défaut
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 rounded-md border border-border-default bg-canvas p-1">
+                    {([0.5, 1, 2] as const).map((sp) => (
+                      <button
+                        key={sp}
+                        type="button"
+                        onClick={() =>
+                          onChange({ ...prefs, simulation: { ...prefs.simulation, defaultSpeed: sp } })
+                        }
+                        className={`h-7 rounded font-mono text-[11.5px] font-medium ${
+                          prefs.simulation.defaultSpeed === sp
+                            ? 'bg-active text-text-primary'
+                            : 'text-text-muted hover:text-text-primary'
+                        }`}
+                      >
+                        {sp}× {sp === 1 ? '(Temps réel)' : sp < 1 ? '(Ralenti)' : '(Accéléré)'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-default bg-elevated">
+                  <label className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 hover:bg-hover">
+                    <div>
+                      <div className="text-[12.5px] font-medium text-text-primary">
+                        Écran d'accueil « Choisissez un profil de rentrée »
+                      </div>
+                      <div className="text-[11px] text-text-muted">
+                        Affiche l'invite centrale cliquable vers le Mission Studio à l'ouverture / actualisation
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={prefs.simulation.showStartupPrompt}
+                      onChange={(e) =>
+                        onChange({
+                          ...prefs,
+                          simulation: { ...prefs.simulation, showStartupPrompt: e.target.checked },
+                        })
+                      }
+                      className="h-4 w-4 accent-accent"
+                    />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between px-3.5 py-2.5 hover:bg-hover">
+                    <div>
+                      <div className="text-[12.5px] font-medium text-text-primary">
+                        Déplier les 3 sections télémétrie par défaut
+                      </div>
+                      <div className="text-[11px] text-text-muted">
+                        Propulsion &amp; Inertie, Aéro Grid Fins et ESKF-15 / ECOS ouverts au démarrage
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={prefs.simulation.autoExpandTelemetry}
+                      onChange={(e) =>
+                        onChange({
+                          ...prefs,
+                          simulation: { ...prefs.simulation, autoExpandTelemetry: e.target.checked },
+                        })
+                      }
+                      className="h-4 w-4 accent-accent"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 5: SYSTEM, SIL BRIDGE, DIAGNOSTICS & IMPORT/EXPORT */}
             {tab === 'system' && (
               <div className="space-y-4">
                 <div className="rounded-lg border border-border-default bg-elevated p-3.5 space-y-2">
                   <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-text-muted">
                     <span>Pont WebSocket SIL C++20</span>
                     <span className={wsConnected ? 'text-status-ok' : 'text-text-muted'}>
-                      {wsConnected ? 'CONNECTÉ' : 'HORS-LIGNE'}
+                      {wsConnected ? 'CONNECTÉ · 400 Hz' : 'HORS-LIGNE'}
                     </span>
                   </div>
                   <div className="flex gap-1.5">
@@ -510,6 +937,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <span>Relier</span>
                     </button>
                   </div>
+                </div>
+
+                {/* Live Hardware & Engine Diagnostics */}
+                <div className="rounded-lg border border-border-default bg-elevated p-3.5 space-y-1.5 font-mono text-[11px]">
+                  <div className="font-sans text-[11px] font-medium uppercase tracking-wider text-text-muted">
+                    Diagnostics Matériel &amp; Moteur
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-text-muted">GPU WebGL</span>
+                    <span className="truncate text-right text-text-primary">{gpuRenderer || 'WebGL2 Hardware'}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-text-muted">Noyau Physique / FSW</span>
+                    <span className="text-text-primary">C++20 · RK4 400 Hz / ESKF-15 + ECOS 100 Hz</span>
+                  </div>
+                  {fpsStats && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-text-muted">Performance Rendu</span>
+                      <span className="text-accent">
+                        {fpsStats.fps.toFixed(0)} FPS · {fpsStats.ms.toFixed(1)} ms/trame
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -539,8 +989,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="rounded-lg border border-border-default bg-elevated p-3">
                     <div className="mb-1.5 text-[12px] text-text-secondary">Cadence HUD &amp; Courbes</div>
-                    <div className="grid grid-cols-3 gap-1 rounded border border-border-default bg-canvas p-1">
-                      {([5, 10, 20] as const).map((hz) => (
+                    <div className="grid grid-cols-4 gap-1 rounded border border-border-default bg-canvas p-1">
+                      {([5, 10, 20, 30] as const).map((hz) => (
                         <button
                           key={hz}
                           type="button"

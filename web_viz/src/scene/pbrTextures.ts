@@ -6,12 +6,14 @@ export interface PbrTextureSet {
   bumpMap: THREE.CanvasTexture;
 }
 
-let cachedBooster: PbrTextureSet | null = null;
+let cachedOrbitalBooster: PbrTextureSet | null = null;
+let cachedHopperBooster: PbrTextureSet | null = null;
 let cachedAsdsDeck: PbrTextureSet | null = null;
 let cachedLz1Pad: PbrTextureSet | null = null;
+let cachedConcreteApron: PbrTextureSet | null = null;
+let cachedCarbonLeg: PbrTextureSet | null = null;
 let cachedSmokeSprite: THREE.CanvasTexture | null = null;
 
-// Deterministic fast hash for procedural weathering / soot / concrete grain
 function hash2(x: number, y: number): number {
   const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
   return n - Math.floor(n);
@@ -54,280 +56,468 @@ function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingCo
 function configureTex(canvas: HTMLCanvasElement, isColor: boolean, repeatX = 1, repeatY = 1): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.wrapS = repeatX > 1 ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+  tex.wrapT = repeatY > 1 ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = 8;
+  tex.anisotropy = 16;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   return tex;
 }
 
 /**
- * High-detail procedural Al-Li booster fuselage PBR maps:
- * - Welded barrel ring seams & vertical panel joints
- * - Organic RP-1 re-entry soot weathering gradient on lower 48%
- * - Subtle LOX frost streaks & technical stencil markings
+ * High-Resolution (1024 x 2048) Orbital Stage 1 Al-Li Booster Fuselage PBR Maps:
+ * - Friction-stir welded barrel rings, longitudinal stringer panel seams, fastener lines & hatches
+ * - Cryogenic LOX tank frost band, authentic SpaceX photogrammetry roll targets & flight stencils
+ * - Realistic multi-octave RP-1 aerodynamic re-entry soot streaking with matte/gloss roughness contrast
  */
-export function getBoosterPbrTextures(): PbrTextureSet {
-  if (cachedBooster) return cachedBooster;
+export function getBoosterPbrTextures(isOrbital = true): PbrTextureSet {
+  if (!isOrbital) return getHopperPbrTextures();
+  if (cachedOrbitalBooster) return cachedOrbitalBooster;
 
-  const W = 512;
-  const H = 1024;
+  const W = 1024;
+  const H = 2048;
   const [albedoC, aCtx] = makeCanvas(W, H);
   const [roughC, rCtx] = makeCanvas(W, H);
   const [bumpC, bCtx] = makeCanvas(W, H);
 
-  // Base white aerospace aluminum-lithium paint
-  aCtx.fillStyle = '#E6E9EE';
+  // Clean aerospace white base paint (slightly warm industrial tone)
+  aCtx.fillStyle = '#E8EBF0';
   aCtx.fillRect(0, 0, W, H);
-  rCtx.fillStyle = '#5c5c5c'; // ~0.36 roughness painted skin
+  rCtx.fillStyle = '#565656';
   rCtx.fillRect(0, 0, W, H);
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, W, H);
 
-  // Subtle vertical panel bands & weld rings
-  const ringCount = 12;
-  for (let i = 1; i < ringCount; i++) {
-    const y = Math.round((i / ringCount) * H);
-    aCtx.fillStyle = 'rgba(20, 26, 36, 0.14)';
-    aCtx.fillRect(0, y, W, 2);
-    aCtx.fillStyle = 'rgba(255, 255, 255, 0.28)';
-    aCtx.fillRect(0, y + 2, W, 1);
+  // Subtle per-barrel panel tonal variation (14 welded Al-Li tank rings)
+  const ringCount = 14;
+  for (let i = 0; i < ringCount; i++) {
+    const y0 = Math.round((i / ringCount) * H);
+    const y1 = Math.round(((i + 1) / ringCount) * H);
+    const delta = Math.round((hash2(i, 7) - 0.5) * 9);
+    const base = 232 + delta;
+    aCtx.fillStyle = `rgb(${base}, ${base + 2}, ${base + 5})`;
+    aCtx.fillRect(0, y0, W, y1 - y0);
 
-    bCtx.fillStyle = '#555555';
-    bCtx.fillRect(0, y, W, 2);
-    bCtx.fillStyle = '#9c9c9c';
-    bCtx.fillRect(0, y + 2, W, 1);
+    if (i > 0) {
+      // Recessed friction-stir weld seam + specular highlight bevel
+      aCtx.fillStyle = 'rgba(18, 24, 34, 0.22)';
+      aCtx.fillRect(0, y0, W, 3);
+      aCtx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+      aCtx.fillRect(0, y0 + 3, W, 2);
 
-    rCtx.fillStyle = '#787878';
-    rCtx.fillRect(0, y, W, 3);
+      bCtx.fillStyle = '#484848';
+      bCtx.fillRect(0, y0, W, 3);
+      bCtx.fillStyle = '#a8a8a8';
+      bCtx.fillRect(0, y0 + 3, W, 2);
+
+      rCtx.fillStyle = '#8a8a8a';
+      rCtx.fillRect(0, y0 - 1, W, 6);
+    }
   }
 
-  // Longitudinal panel seams
-  for (let x = 0; x < W; x += 64) {
-    aCtx.fillStyle = 'rgba(15, 20, 30, 0.08)';
-    aCtx.fillRect(x, 0, 1, H);
-    bCtx.fillStyle = '#686868';
-    bCtx.fillRect(x, 0, 1, H);
+  // Longitudinal panel seams & subtle rivet/fastener ticks
+  for (let x = 0; x < W; x += 128) {
+    aCtx.fillStyle = 'rgba(15, 20, 30, 0.11)';
+    aCtx.fillRect(x, 0, 2, H);
+    bCtx.fillStyle = '#626262';
+    bCtx.fillRect(x, 0, 2, H);
+
+    // Subtle fastener dots along seams
+    bCtx.fillStyle = '#9e9e9e';
+    for (let ry = 16; ry < H; ry += 28) {
+      bCtx.fillRect(x + 4, ry, 2, 2);
+      bCtx.fillRect(x - 4, ry, 2, 2);
+    }
   }
 
-  // Subtle vertical LOX frost condensation band around upper-mid tank (y: 22%..56%)
-  const frostGrad = aCtx.createLinearGradient(0, H * 0.22, 0, H * 0.56);
+  // Cryogenic LOX tank frost band (upper-mid fuselage, icy matte roughness!)
+  const frostGrad = aCtx.createLinearGradient(0, H * 0.2, 0, H * 0.56);
   frostGrad.addColorStop(0, 'rgba(255,255,255,0)');
-  frostGrad.addColorStop(0.35, 'rgba(248,252,255,0.42)');
-  frostGrad.addColorStop(0.75, 'rgba(240,247,255,0.32)');
+  frostGrad.addColorStop(0.28, 'rgba(248,252,255,0.52)');
+  frostGrad.addColorStop(0.72, 'rgba(238,246,255,0.40)');
   frostGrad.addColorStop(1, 'rgba(255,255,255,0)');
   aCtx.fillStyle = frostGrad;
-  aCtx.fillRect(0, H * 0.22, W, H * 0.34);
+  aCtx.fillRect(0, H * 0.2, W, H * 0.36);
 
-  // Technical livery & markings (clean aerospace styling, no loud colors)
-  // Upper dark collar stripe
-  aCtx.fillStyle = '#181B20';
-  aCtx.fillRect(0, Math.round(H * 0.06), W, Math.round(H * 0.018));
+  const frostRough = rCtx.createLinearGradient(0, H * 0.2, 0, H * 0.56);
+  frostRough.addColorStop(0, 'rgba(180,180,180,0)');
+  frostRough.addColorStop(0.5, 'rgba(195,195,195,0.55)');
+  frostRough.addColorStop(1, 'rgba(180,180,180,0)');
+  rCtx.fillStyle = frostRough;
+  rCtx.fillRect(0, H * 0.2, W, H * 0.36);
 
-  // Precision orientation fiducial markers (4 quadrants)
+  // Upper interstage collar & separation band
+  aCtx.fillStyle = '#15181E';
+  aCtx.fillRect(0, Math.round(H * 0.045), W, Math.round(H * 0.02));
+  aCtx.fillStyle = '#252B36';
+  aCtx.fillRect(0, Math.round(H * 0.068), W, Math.round(H * 0.008));
+
+  // Service hatches, umbilical quick-disconnects, photogrammetry targets & crisp vertical flight stencils
   for (let q = 0; q < 4; q++) {
     const cx = Math.round((q + 0.5) * (W / 4));
-    // Vertical registration stripe
-    aCtx.fillStyle = '#1F242D';
-    aCtx.fillRect(cx - 2, Math.round(H * 0.14), 4, Math.round(H * 0.07));
-    // Subtle stencil text
+
+    // Avionics / COPV inspection hatch panel
+    aCtx.strokeStyle = 'rgba(25, 30, 40, 0.42)';
+    aCtx.lineWidth = 2;
+    aCtx.strokeRect(cx - 22, Math.round(H * 0.12), 44, 62);
+    bCtx.strokeStyle = '#4e4e4e';
+    bCtx.lineWidth = 3;
+    bCtx.strokeRect(cx - 22, Math.round(H * 0.12), 44, 62);
+
+    // Photogrammetry black/white tracking bowtie target
+    const ty = Math.round(H * 0.215);
+    aCtx.fillStyle = '#12151C';
+    aCtx.fillRect(cx - 14, ty - 14, 14, 14);
+    aCtx.fillRect(cx, ty, 14, 14);
+    aCtx.fillStyle = '#F8FAFC';
+    aCtx.fillRect(cx, ty - 14, 14, 14);
+    aCtx.fillRect(cx - 14, ty, 14, 14);
+    aCtx.strokeStyle = 'rgba(15,23,42,0.5)';
+    aCtx.lineWidth = 1.5;
+    aCtx.strokeRect(cx - 14, ty - 14, 28, 28);
+
+    // Crisp vertical stage markings
     aCtx.save();
-    aCtx.translate(cx, Math.round(H * 0.34));
+    aCtx.translate(cx, Math.round(H * 0.37));
     aCtx.rotate(-Math.PI / 2);
-    aCtx.fillStyle = 'rgba(24, 28, 36, 0.72)';
-    aCtx.font = '700 18px "JetBrains Mono", monospace';
+    aCtx.fillStyle = 'rgba(20, 25, 34, 0.84)';
+    aCtx.font = '700 34px "JetBrains Mono", monospace';
     aCtx.textAlign = 'center';
-    aCtx.fillText(q % 2 === 0 ? 'SIL-01  STAGE 1' : 'LOX / RP-1  6-DOF', 0, 6);
+    aCtx.fillText(q % 2 === 0 ? 'B1096   STAGE 1' : 'LOX / RP-1   FLIGHT', 0, 12);
     aCtx.restore();
+
+    // Lower leg attachment fairing witness marks
+    aCtx.fillStyle = 'rgba(28, 33, 42, 0.55)';
+    aCtx.fillRect(cx - 3, Math.round(H * 0.72), 6, 42);
   }
 
-  // Realistic atmospheric re-entry RP-1 soot & carbon streaking on bottom 54% of fuselage
+  // Multi-octave RP-1 re-entry soot streaking & subtle metallic micro-grain
   const aImg = aCtx.getImageData(0, 0, W, H);
   const rImg = rCtx.getImageData(0, 0, W, H);
+  const bImg = bCtx.getImageData(0, 0, W, H);
   const ad = aImg.data;
   const rd = rImg.data;
+  const bd = bImg.data;
 
   for (let y = 0; y < H; y++) {
-    const v = y / H; // 0 = top, 1 = bottom near octaweb
-    const sootBase = Math.max(0, (v - 0.44) / 0.56);
-    const sootCurve = Math.pow(sootBase, 1.55);
+    const v = y / H;
+    const sootBase = Math.max(0, (v - 0.38) / 0.62);
+    const sootCurve = Math.pow(sootBase, 1.58);
+    const skirtFactor = Math.max(0, (v - 0.85) / 0.15);
 
     for (let x = 0; x < W; x++) {
-      // Tile seamlessly horizontally using trig wrap
       const ang = (x / W) * Math.PI * 2;
       const sx = Math.cos(ang) * 2.4 + 4.0;
       const sz = Math.sin(ang) * 2.4 + 4.0;
 
-      // Vertical plume streaks + blotchy soot texture
-      const streak = fbm2D(sx * 3.5 + sz * 1.2, v * 5.0, 4);
-      const blotch = fbm2D(sx * 1.4, v * 10.0 + 13.7, 3);
-      const micro = hash2(x, y) * 0.04;
+      // Vertical aerodynamic exhaust soot streaks + fine pyrolysis mottling
+      const streak = fbm2D(sx * 4.2 + sz * 1.4, v * 4.5, 4);
+      const fineStreak = fbm2D(sx * 11.0, v * 9.0 + 7.2, 3);
+      const blotch = fbm2D(sx * 1.8, v * 12.0 + 13.7, 2);
+      const micro = hash2(x, y) - 0.5;
 
-      // Lower octaweb skirt (bottom 12%) heavily scorched charcoal
-      const skirtFactor = Math.max(0, (v - 0.87) / 0.13);
       const sootAmount = Math.min(
-        0.92,
-        sootCurve * (0.42 + 0.78 * streak) + skirtFactor * 0.65 + (blotch - 0.5) * 0.18 * sootBase
+        0.93,
+        sootCurve * (0.36 + 0.58 * streak + 0.24 * fineStreak) +
+          skirtFactor * 0.68 +
+          (blotch - 0.5) * 0.16 * sootBase
       );
 
       const idx = (y * W + x) * 4;
       if (sootAmount > 0.01) {
-        // Dark brownish-charcoal soot tint (#1c1a18)
-        const sR = 26;
-        const sG = 24;
-        const sB = 22;
-        ad[idx] = Math.round(ad[idx] * (1 - sootAmount) + sR * sootAmount);
-        ad[idx + 1] = Math.round(ad[idx + 1] * (1 - sootAmount) + sG * sootAmount);
-        ad[idx + 2] = Math.round(ad[idx + 2] * (1 - sootAmount) + sB * sootAmount);
+        // Warm burnt-kerosene brown tint at mid-soot transitioning to deep carbon charcoal near octaweb
+        const midWarm = Math.sin(Math.min(1, sootAmount) * Math.PI) * 14;
+        const sootR = 23 + midWarm;
+        const sootG = 21 + midWarm * 0.65;
+        const sootB = 20 + midWarm * 0.25;
 
-        // Soot is matte (higher roughness ~0.82)
-        const roughVal = Math.min(245, Math.round(rd[idx] * (1 - sootAmount) + 215 * sootAmount));
+        ad[idx] = Math.round(ad[idx] * (1 - sootAmount) + sootR * sootAmount);
+        ad[idx + 1] = Math.round(ad[idx + 1] * (1 - sootAmount) + sootG * sootAmount);
+        ad[idx + 2] = Math.round(ad[idx + 2] * (1 - sootAmount) + sootB * sootAmount);
+
+        const roughVal = Math.min(246, Math.round(rd[idx] * (1 - sootAmount) + 224 * sootAmount));
         rd[idx] = roughVal;
         rd[idx + 1] = roughVal;
         rd[idx + 2] = roughVal;
       }
 
-      // Micro paint grain everywhere
-      const grain = Math.round((micro - 0.02) * 255);
+      const grain = Math.round(micro * 8);
       ad[idx] = Math.max(0, Math.min(255, ad[idx] + grain));
       ad[idx + 1] = Math.max(0, Math.min(255, ad[idx + 1] + grain));
       ad[idx + 2] = Math.max(0, Math.min(255, ad[idx + 2] + grain));
+
+      const bGrain = Math.round(micro * 6);
+      bd[idx] = Math.max(0, Math.min(255, bd[idx] + bGrain));
+      bd[idx + 1] = bd[idx];
+      bd[idx + 2] = bd[idx];
     }
   }
 
   aCtx.putImageData(aImg, 0, 0);
   rCtx.putImageData(rImg, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
 
-  cachedBooster = {
+  cachedOrbitalBooster = {
     map: configureTex(albedoC, true),
     roughnessMap: configureTex(roughC, false),
     bumpMap: configureTex(bumpC, false),
   };
-  return cachedBooster;
+  return cachedOrbitalBooster;
 }
 
 /**
- * Weathered Offshore ASDS Steel Deck PBR textures:
- * - Steel plates with weld grids, ocean wear, scorched landing blast zone
- * - High-contrast aviation markings (yellow hazard border, crisp bullseye X)
+ * High-Resolution (1024 x 1024) Hopper VTVL Demonstrator PBR Livery
+ */
+export function getHopperPbrTextures(): PbrTextureSet {
+  if (cachedHopperBooster) return cachedHopperBooster;
+
+  const W = 1024;
+  const H = 1024;
+  const [albedoC, aCtx] = makeCanvas(W, H);
+  const [roughC, rCtx] = makeCanvas(W, H);
+  const [bumpC, bCtx] = makeCanvas(W, H);
+
+  aCtx.fillStyle = '#EDF0F5';
+  aCtx.fillRect(0, 0, W, H);
+  rCtx.fillStyle = '#4c4c4c';
+  rCtx.fillRect(0, 0, W, H);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, W, H);
+
+  for (let i = 1; i < 10; i++) {
+    const y = Math.round((i / 10) * H);
+    aCtx.fillStyle = 'rgba(20, 26, 36, 0.16)';
+    aCtx.fillRect(0, y, W, 3);
+    aCtx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+    aCtx.fillRect(0, y + 3, W, 2);
+    bCtx.fillStyle = '#525252';
+    bCtx.fillRect(0, y, W, 3);
+    bCtx.fillStyle = '#9e9e9e';
+    bCtx.fillRect(0, y + 3, W, 2);
+  }
+
+  for (let x = 0; x < W; x += 128) {
+    aCtx.fillStyle = 'rgba(18, 22, 30, 0.10)';
+    aCtx.fillRect(x, 0, 2, H);
+    bCtx.fillStyle = '#626262';
+    bCtx.fillRect(x, 0, 2, H);
+  }
+
+  // Test demonstrator telemetry checker collar & graphite bands
+  aCtx.fillStyle = '#181D25';
+  aCtx.fillRect(0, Math.round(H * 0.075), W, Math.round(H * 0.032));
+  for (let i = 0; i < 16; i++) {
+    if (i % 2 === 0) {
+      aCtx.fillStyle = '#F8FAFC';
+      aCtx.fillRect(i * (W / 16), Math.round(H * 0.075), W / 16, Math.round(H * 0.016));
+    } else {
+      aCtx.fillStyle = '#F8FAFC';
+      aCtx.fillRect(i * (W / 16), Math.round(H * 0.091), W / 16, Math.round(H * 0.016));
+    }
+  }
+  aCtx.fillStyle = '#1B2028';
+  aCtx.fillRect(0, Math.round(H * 0.84), W, Math.round(H * 0.045));
+
+  for (let q = 0; q < 4; q++) {
+    const cx = Math.round((q + 0.5) * (W / 4));
+    aCtx.save();
+    aCtx.translate(cx, Math.round(H * 0.46));
+    aCtx.rotate(-Math.PI / 2);
+    aCtx.fillStyle = 'rgba(20, 24, 34, 0.82)';
+    aCtx.font = '700 32px "JetBrains Mono", monospace';
+    aCtx.textAlign = 'center';
+    aCtx.fillText(q % 2 === 0 ? 'HOPPER   VTVL-01' : 'TEST ARTICLE   6-DOF', 0, 10);
+    aCtx.restore();
+  }
+
+  // Subtle exhaust weathering near base skirt
+  const aImg = aCtx.getImageData(0, 0, W, H);
+  const ad = aImg.data;
+  for (let y = Math.round(H * 0.72); y < H; y++) {
+    const v = (y - H * 0.72) / (H * 0.28);
+    for (let x = 0; x < W; x++) {
+      const n = fbm2D(x * 0.015, y * 0.015, 3);
+      const scorch = Math.min(0.45, Math.pow(v, 1.8) * (0.35 + 0.4 * n));
+      const idx = (y * W + x) * 4;
+      ad[idx] = Math.round(ad[idx] * (1 - scorch) + 28 * scorch);
+      ad[idx + 1] = Math.round(ad[idx + 1] * (1 - scorch) + 26 * scorch);
+      ad[idx + 2] = Math.round(ad[idx + 2] * (1 - scorch) + 25 * scorch);
+    }
+  }
+  aCtx.putImageData(aImg, 0, 0);
+
+  cachedHopperBooster = {
+    map: configureTex(albedoC, true),
+    roughnessMap: configureTex(roughC, false),
+    bumpMap: configureTex(bumpC, false),
+  };
+  return cachedHopperBooster;
+}
+
+/**
+ * Ultra-Crisp 2K (2048 x 1200 -> exact 1.706:1 matching 92m x 54m) ASDS Steel Deck PBR Textures:
+ * - Welded heavy marine steel plates, anti-skid micro-texture, salt/rust weathering, Merlin scorch halo
+ * - Razor-sharp circular landing rings, iconic weathered X, yellow safety perimeter & stencils
  */
 export function getAsdsDeckPbrTextures(): PbrTextureSet {
   if (cachedAsdsDeck) return cachedAsdsDeck;
 
-  const S = 1024;
-  const [albedoC, aCtx] = makeCanvas(S, S);
-  const [roughC, rCtx] = makeCanvas(S, S);
-  const [bumpC, bCtx] = makeCanvas(S, S);
+  const W = 2048;
+  const H = 1200;
+  const [albedoC, aCtx] = makeCanvas(W, H);
+  const [roughC, rCtx] = makeCanvas(W, H);
+  const [bumpC, bCtx] = makeCanvas(W, H);
 
-  // Dark weathered marine steel deck base
-  aCtx.fillStyle = '#20242A';
-  aCtx.fillRect(0, 0, S, S);
-  rCtx.fillStyle = '#b4b4b4';
-  rCtx.fillRect(0, 0, S, S);
+  aCtx.fillStyle = '#1E2228';
+  aCtx.fillRect(0, 0, W, H);
+  rCtx.fillStyle = '#b8b8b8';
+  rCtx.fillRect(0, 0, W, H);
   bCtx.fillStyle = '#808080';
-  bCtx.fillRect(0, 0, S, S);
+  bCtx.fillRect(0, 0, W, H);
 
-  // Steel plate grid & subtle panel shade variation
-  const plateW = 64;
-  const plateH = 128;
-  for (let py = 0; py < S; py += plateH) {
-    for (let px = 0; px < S; px += plateW) {
-      const shade = Math.round((hash2(px, py) - 0.5) * 14);
-      const base = 32 + shade;
+  // Welded heavy steel deck plates with subtle per-plate steel tone and raised weld beads
+  const plateW = 128;
+  const plateH = 120;
+  for (let py = 0; py < H; py += plateH) {
+    for (let px = 0; px < W; px += plateW) {
+      const shade = Math.round((hash2(px, py) - 0.5) * 16);
+      const base = 34 + shade;
       aCtx.fillStyle = `rgb(${base}, ${base + 3}, ${base + 8})`;
-      aCtx.fillRect(px + 1, py + 1, plateW - 2, plateH - 2);
+      aCtx.fillRect(px + 2, py + 2, plateW - 4, plateH - 4);
 
-      // Weld seam lines
-      bCtx.strokeStyle = '#606060';
-      bCtx.lineWidth = 2;
+      // Recessed seam + weld ridge in bump map
+      bCtx.strokeStyle = '#505050';
+      bCtx.lineWidth = 4;
       bCtx.strokeRect(px, py, plateW, plateH);
+      bCtx.strokeStyle = '#9c9c9c';
+      bCtx.lineWidth = 1.5;
+      bCtx.strokeRect(px + 3, py + 3, plateW - 6, plateH - 6);
     }
   }
 
-  // Organic wear, salt spray, rust speckles & central rocket exhaust blast scorch
-  const aImg = aCtx.getImageData(0, 0, S, S);
-  const rImg = rCtx.getImageData(0, 0, S, S);
+  const aImg = aCtx.getImageData(0, 0, W, H);
+  const rImg = rCtx.getImageData(0, 0, W, H);
+  const bImg = bCtx.getImageData(0, 0, W, H);
   const ad = aImg.data;
   const rd = rImg.data;
-  const half = S / 2;
+  const bd = bImg.data;
+  const cx = W / 2;
+  const cy = H / 2;
+  const radNorm = H * 0.48;
 
-  for (let y = 0; y < S; y++) {
-    for (let x = 0; x < S; x++) {
-      const dx = (x - half) / half;
-      const dy = (y - half) / half;
-      const dist = Math.hypot(dx, dy);
-      const n = fbm2D(x * 0.015, y * 0.015, 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const dist = Math.hypot(x - cx, y - cy) / radNorm;
+      const n = fbm2D(x * 0.0085, y * 0.0085, 4);
+      const nFine = fbm2D(x * 0.042 + 17.3, y * 0.042 + 5.1, 2);
       const fine = hash2(x, y);
 
-      const idx = (y * S + x) * 4;
-      // Blast scorch mark in center (dark carbon + slight soot ring)
-      const scorch = Math.max(0, 1 - dist / (0.58 + 0.14 * n));
+      const idx = (y * W + x) * 4;
+      const scorch = Math.max(0, 1 - dist / (0.86 + 0.18 * n));
       const scorch2 = scorch * scorch;
-      // Subtle marine oxidation / rust mottling near edges
-      const rust = Math.max(0, (n - 0.62) * 2.2) * Math.min(1, dist * 1.1);
+      const rust = Math.max(0, (n - 0.58) * 2.4) * Math.min(1, dist * 0.92);
+      const saltWear = Math.max(0, (nFine - 0.65) * 1.4) * Math.min(1, dist);
 
       let r = ad[idx];
       let g = ad[idx + 1];
       let b = ad[idx + 2];
 
-      r = r * (1 - scorch2 * 0.68) + 12 * scorch2 * 0.68 + rust * 42;
-      g = g * (1 - scorch2 * 0.68) + 12 * scorch2 * 0.68 + rust * 20;
-      b = b * (1 - scorch2 * 0.68) + 13 * scorch2 * 0.68 + rust * 10;
+      r = r * (1 - scorch2 * 0.72) + 11 * scorch2 * 0.72 + rust * 42 + saltWear * 18;
+      g = g * (1 - scorch2 * 0.72) + 11 * scorch2 * 0.72 + rust * 19 + saltWear * 19;
+      b = b * (1 - scorch2 * 0.72) + 12 * scorch2 * 0.72 + rust * 9 + saltWear * 21;
 
       const grit = (fine - 0.5) * 14;
       ad[idx] = Math.max(0, Math.min(255, Math.round(r + grit)));
       ad[idx + 1] = Math.max(0, Math.min(255, Math.round(g + grit)));
       ad[idx + 2] = Math.max(0, Math.min(255, Math.round(b + grit)));
 
-      // Wet / polished steel patches vs rough scorched carbon
-      const rough = Math.max(95, Math.min(240, Math.round(160 + (n - 0.5) * 70 + scorch2 * 55)));
+      const rough = Math.max(92, Math.min(242, Math.round(156 + (n - 0.5) * 70 + scorch2 * 58 + (fine - 0.5) * 20)));
       rd[idx] = rough;
       rd[idx + 1] = rough;
       rd[idx + 2] = rough;
+
+      // Subtle anti-skid marine coating bump micro-relief
+      const bumpDelta = Math.round((fine - 0.5) * 18 + (nFine - 0.5) * 14);
+      const bv = Math.max(0, Math.min(255, bd[idx] + bumpDelta));
+      bd[idx] = bv;
+      bd[idx + 1] = bv;
+      bd[idx + 2] = bv;
     }
   }
   aCtx.putImageData(aImg, 0, 0);
   rCtx.putImageData(rImg, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
 
-  // High-visibility weathered deck markings
   aCtx.save();
-  // Perimeter yellow caution stripe
-  aCtx.strokeStyle = 'rgba(234, 179, 8, 0.78)';
-  aCtx.lineWidth = 16;
-  aCtx.strokeRect(34, 34, S - 68, S - 68);
+  // Yellow hazard deck perimeter + corner chevrons
+  aCtx.strokeStyle = 'rgba(234, 179, 8, 0.82)';
+  aCtx.lineWidth = 22;
+  aCtx.strokeRect(48, 48, W - 96, H - 96);
 
-  // Outer white landing circle
-  aCtx.strokeStyle = 'rgba(232, 236, 242, 0.72)';
-  aCtx.lineWidth = 14;
-  aCtx.beginPath();
-  aCtx.arc(half, half, S * 0.34, 0, Math.PI * 2);
-  aCtx.stroke();
-
-  // Inner circle
-  aCtx.strokeStyle = 'rgba(232, 236, 242, 0.45)';
+  // Inner thin dashed maritime margin
+  aCtx.strokeStyle = 'rgba(234, 179, 8, 0.35)';
   aCtx.lineWidth = 5;
+  aCtx.setLineDash([28, 22]);
+  aCtx.strokeRect(86, 86, W - 172, H - 172);
+  aCtx.setLineDash([]);
+
+  // Perfectly circular landing rings (exact aspect-ratio on 92m x 54m deck)
+  aCtx.strokeStyle = 'rgba(236, 240, 246, 0.80)';
+  aCtx.lineWidth = 22;
   aCtx.beginPath();
-  aCtx.arc(half, half, S * 0.16, 0, Math.PI * 2);
+  aCtx.arc(cx, cy, H * 0.345, 0, Math.PI * 2);
   aCtx.stroke();
 
-  // Iconic bold landing X in center
-  aCtx.strokeStyle = 'rgba(240, 244, 248, 0.80)';
-  aCtx.lineWidth = 18;
+  aCtx.strokeStyle = 'rgba(232, 236, 242, 0.48)';
+  aCtx.lineWidth = 8;
+  aCtx.beginPath();
+  aCtx.arc(cx, cy, H * 0.185, 0, Math.PI * 2);
+  aCtx.stroke();
+
+  // Subtle compass alignment tick marks on outer ring
+  aCtx.strokeStyle = 'rgba(241, 245, 249, 0.58)';
+  aCtx.lineWidth = 6;
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4;
+    const r0 = H * 0.345 - 16;
+    const r1 = H * 0.345 + 16;
+    aCtx.beginPath();
+    aCtx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+    aCtx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+    aCtx.stroke();
+  }
+
+  // Iconic bold SpaceX X bullseye
+  aCtx.strokeStyle = 'rgba(244, 247, 250, 0.86)';
+  aCtx.lineWidth = 28;
   aCtx.lineCap = 'butt';
-  const xr = S * 0.11;
+  const xr = H * 0.118;
   aCtx.beginPath();
-  aCtx.moveTo(half - xr, half - xr);
-  aCtx.lineTo(half + xr, half + xr);
-  aCtx.moveTo(half + xr, half - xr);
-  aCtx.lineTo(half - xr, half + xr);
+  aCtx.moveTo(cx - xr, cy - xr);
+  aCtx.lineTo(cx + xr, cy + xr);
+  aCtx.moveTo(cx + xr, cy - xr);
+  aCtx.lineTo(cx - xr, cy + xr);
   aCtx.stroke();
 
-  // Deck stencil
-  aCtx.fillStyle = 'rgba(226, 232, 240, 0.55)';
-  aCtx.font = '700 30px "JetBrains Mono", monospace';
+  // Authentic weathered central soot overlay on top of the painted X so it looks flown!
+  const sootOver = aCtx.createRadialGradient(cx, cy, 8, cx, cy, H * 0.22);
+  sootOver.addColorStop(0, 'rgba(12, 12, 14, 0.42)');
+  sootOver.addColorStop(0.55, 'rgba(16, 15, 14, 0.18)');
+  sootOver.addColorStop(1, 'rgba(16, 15, 14, 0.0)');
+  aCtx.fillStyle = sootOver;
+  aCtx.fillRect(cx - H * 0.25, cy - H * 0.25, H * 0.5, H * 0.5);
+
+  // Maritime ASDS deck stencils
+  aCtx.fillStyle = 'rgba(226, 232, 240, 0.68)';
+  aCtx.font = '700 46px "JetBrains Mono", monospace';
   aCtx.textAlign = 'center';
-  aCtx.fillText('ASDS  //  SIL-01', half, S - 74);
+  aCtx.fillText('OCISLY   //   ASDS-01', cx, H - 92);
+  aCtx.fillStyle = 'rgba(234, 179, 8, 0.72)';
+  aCtx.font = '700 34px "JetBrains Mono", monospace';
+  aCtx.fillText('KEEP CLEAR — AUTONOMOUS SPACEPORT DRONE SHIP', cx, 114);
   aCtx.restore();
 
   cachedAsdsDeck = {
@@ -339,72 +529,155 @@ export function getAsdsDeckPbrTextures(): PbrTextureSet {
 }
 
 /**
- * Coastal Concrete LZ-1 Landing Pad PBR textures
+ * Ultra-Crisp 2K (2048 x 2048) Cape Canaveral LZ-1 Concrete Landing Pad PBR Maps:
+ * - Poured concrete expansion-joint slabs, aggregate grain, blast-scorch charcoal center
+ * - Weathered yellow safety ring, crisp inner white bullseye, compass ticks & iconic LZ-1 stencil
  */
 export function getLz1PadPbrTextures(): PbrTextureSet {
   if (cachedLz1Pad) return cachedLz1Pad;
 
-  const S = 1024;
+  const S = 2048;
   const [albedoC, aCtx] = makeCanvas(S, S);
   const [roughC, rCtx] = makeCanvas(S, S);
   const [bumpC, bCtx] = makeCanvas(S, S);
 
-  aCtx.fillStyle = '#383C42';
+  aCtx.fillStyle = '#4B5056';
   aCtx.fillRect(0, 0, S, S);
-  rCtx.fillStyle = '#dedede';
+  rCtx.fillStyle = '#dcdcdc';
   rCtx.fillRect(0, 0, S, S);
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, S, S);
 
-  // Expansion joint concrete slab grid
+  // Poured heavy reinforced concrete slabs (16 x 16 grid) with recessed expansion joints
   const slab = 128;
   for (let y = 0; y < S; y += slab) {
     for (let x = 0; x < S; x += slab) {
-      const v = 56 + Math.round((hash2(x, y) - 0.5) * 10);
-      aCtx.fillStyle = `rgb(${v}, ${v + 1}, ${v + 2})`;
+      const v = 74 + Math.round((hash2(x, y) - 0.5) * 14);
+      aCtx.fillStyle = `rgb(${v + 2}, ${v + 1}, ${v - 1})`;
       aCtx.fillRect(x + 2, y + 2, slab - 4, slab - 4);
-      bCtx.strokeStyle = '#525252';
-      bCtx.lineWidth = 3;
+
+      aCtx.strokeStyle = 'rgba(22, 24, 28, 0.45)';
+      aCtx.lineWidth = 3;
+      aCtx.strokeRect(x, y, slab, slab);
+
+      bCtx.strokeStyle = '#383838';
+      bCtx.lineWidth = 4;
       bCtx.strokeRect(x, y, slab, slab);
+      bCtx.strokeStyle = '#9a9a9a';
+      bCtx.lineWidth = 1.5;
+      bCtx.strokeRect(x + 3, y + 3, slab - 6, slab - 6);
     }
   }
 
+  // Pixel-level concrete aggregate micro-grain, weathering stains, blast scorch & roughness/bump relief
   const aImg = aCtx.getImageData(0, 0, S, S);
+  const rImg = rCtx.getImageData(0, 0, S, S);
+  const bImg = bCtx.getImageData(0, 0, S, S);
   const ad = aImg.data;
+  const rd = rImg.data;
+  const bd = bImg.data;
   const half = S / 2;
+
   for (let y = 0; y < S; y++) {
     for (let x = 0; x < S; x++) {
-      const dist = Math.hypot((x - half) / half, (y - half) / half);
-      const n = fbm2D(x * 0.02, y * 0.02, 4);
-      const fine = (hash2(x, y) - 0.5) * 18;
-      const blast = Math.max(0, 1 - dist / (0.55 + 0.1 * n));
-      const dark = blast * blast * 0.52;
+      const dx = (x - half) / half;
+      const dy = (y - half) / half;
+      const dist = Math.hypot(dx, dy);
+      const ang = Math.atan2(dy, dx);
+
+      const nMacro = fbm2D(x * 0.007, y * 0.007, 4);
+      const nMicro = fbm2D(x * 0.045 + 11.4, y * 0.045 + 3.2, 2);
+      const grit = hash2(x, y) - 0.5;
+
+      // Radial exhaust impingement scorch rays from past Falcon 9 landings
+      const rays = 0.85 + 0.25 * fbm2D(Math.cos(ang) * 3.0 + 4.0, Math.sin(ang) * 3.0 + dist * 4.0, 3);
+      const blast = Math.max(0, 1 - dist / (0.58 * rays));
+      const scorch = Math.pow(blast, 1.85) * 0.72;
+      const outerMoss = Math.max(0, (dist - 0.78) * 3.2) * Math.max(0, nMacro - 0.45) * 0.55;
+
       const idx = (y * S + x) * 4;
-      ad[idx] = Math.max(0, Math.min(255, Math.round(ad[idx] * (1 - dark) + 18 * dark + fine)));
-      ad[idx + 1] = Math.max(0, Math.min(255, Math.round(ad[idx + 1] * (1 - dark) + 18 * dark + fine)));
-      ad[idx + 2] = Math.max(0, Math.min(255, Math.round(ad[idx + 2] * (1 - dark) + 19 * dark + fine)));
+      let r = ad[idx] + (nMacro - 0.5) * 20 + (nMicro - 0.5) * 14 + grit * 20;
+      let g = ad[idx + 1] + (nMacro - 0.5) * 19 + (nMicro - 0.5) * 14 + grit * 20;
+      let b = ad[idx + 2] + (nMacro - 0.5) * 17 + (nMicro - 0.5) * 13 + grit * 20;
+
+      // Blend charcoal rocket exhaust scorch & subtle outer Florida humidity darkening
+      r = r * (1 - scorch) + 19 * scorch - outerMoss * 22;
+      g = g * (1 - scorch) + 18 * scorch - outerMoss * 14;
+      b = b * (1 - scorch) + 18 * scorch - outerMoss * 26;
+
+      ad[idx] = Math.max(0, Math.min(255, Math.round(r)));
+      ad[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+      ad[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+
+      const rough = Math.max(125, Math.min(248, Math.round(205 + (nMacro - 0.5) * 42 + grit * 24 - scorch * 38)));
+      rd[idx] = rough;
+      rd[idx + 1] = rough;
+      rd[idx + 2] = rough;
+
+      const bv = Math.max(0, Math.min(255, Math.round(bd[idx] + (nMicro - 0.5) * 26 + grit * 24)));
+      bd[idx] = bv;
+      bd[idx + 1] = bv;
+      bd[idx + 2] = bv;
     }
   }
   aCtx.putImageData(aImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
 
-  // Crisp concrete aviation pad markings
-  aCtx.strokeStyle = 'rgba(234, 179, 8, 0.85)';
-  aCtx.lineWidth = 14;
+  aCtx.save();
+  // Outer Cape Canaveral yellow safety perimeter ring
+  aCtx.strokeStyle = 'rgba(234, 179, 8, 0.86)';
+  aCtx.lineWidth = 28;
   aCtx.beginPath();
-  aCtx.arc(half, half, S * 0.44, 0, Math.PI * 2);
+  aCtx.arc(half, half, S * 0.445, 0, Math.PI * 2);
   aCtx.stroke();
 
-  aCtx.strokeStyle = 'rgba(241, 245, 249, 0.78)';
-  aCtx.lineWidth = 12;
+  // Secondary dashed approach clearance ring
+  aCtx.strokeStyle = 'rgba(241, 245, 249, 0.34)';
+  aCtx.lineWidth = 8;
+  aCtx.setLineDash([36, 28]);
   aCtx.beginPath();
-  aCtx.arc(half, half, S * 0.24, 0, Math.PI * 2);
+  aCtx.arc(half, half, S * 0.35, 0, Math.PI * 2);
+  aCtx.stroke();
+  aCtx.setLineDash([]);
+
+  // Primary white SpaceX bullseye circle
+  aCtx.strokeStyle = 'rgba(241, 245, 249, 0.84)';
+  aCtx.lineWidth = 24;
+  aCtx.beginPath();
+  aCtx.arc(half, half, S * 0.245, 0, Math.PI * 2);
   aCtx.stroke();
 
-  aCtx.fillStyle = 'rgba(241, 245, 249, 0.82)';
-  aCtx.font = '700 84px "Inter", sans-serif';
+  // Cardinal alignment ticks (N/E/S/W)
+  aCtx.strokeStyle = 'rgba(241, 245, 249, 0.72)';
+  aCtx.lineWidth = 10;
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2;
+    aCtx.beginPath();
+    aCtx.moveTo(half + Math.cos(a) * S * 0.265, half + Math.sin(a) * S * 0.265);
+    aCtx.lineTo(half + Math.cos(a) * S * 0.33, half + Math.sin(a) * S * 0.33);
+    aCtx.stroke();
+  }
+
+  // Iconic bold LZ-1 stencil + subtle scorch patina
+  aCtx.fillStyle = 'rgba(241, 245, 249, 0.85)';
+  aCtx.font = '800 176px "Inter", sans-serif';
   aCtx.textAlign = 'center';
   aCtx.textBaseline = 'middle';
   aCtx.fillText('LZ-1', half, half);
+
+  aCtx.fillStyle = 'rgba(234, 179, 8, 0.72)';
+  aCtx.font = '700 38px "JetBrains Mono", monospace';
+  aCtx.fillText('CAPE CANAVERAL  //  COMPLEX 13', half, half + S * 0.385);
+
+  // Subtle translucent scorch glaze over center markings so paint sits inside the real concrete blast zone
+  const glaze = aCtx.createRadialGradient(half, half, 12, half, half, S * 0.26);
+  glaze.addColorStop(0, 'rgba(14, 14, 15, 0.38)');
+  glaze.addColorStop(0.55, 'rgba(18, 17, 16, 0.16)');
+  glaze.addColorStop(1, 'rgba(18, 17, 16, 0.0)');
+  aCtx.fillStyle = glaze;
+  aCtx.fillRect(half - S * 0.3, half - S * 0.3, S * 0.6, S * 0.6);
+  aCtx.restore();
 
   cachedLz1Pad = {
     map: configureTex(albedoC, true),
@@ -412,6 +685,134 @@ export function getLz1PadPbrTextures(): PbrTextureSet {
     bumpMap: configureTex(bumpC, false),
   };
   return cachedLz1Pad;
+}
+
+/**
+ * High-Detail Tileable Weathered Concrete & Asphalt Apron PBR Maps (for LZ-1 Skirt, Road & Hop Pad)
+ */
+export function getConcreteApronPbrTextures(): PbrTextureSet {
+  if (cachedConcreteApron) return cachedConcreteApron;
+
+  const S = 512;
+  const [albedoC, aCtx] = makeCanvas(S, S);
+  const [roughC, rCtx] = makeCanvas(S, S);
+  const [bumpC, bCtx] = makeCanvas(S, S);
+
+  const aImg = aCtx.createImageData(S, S);
+  const rImg = rCtx.createImageData(S, S);
+  const bImg = bCtx.createImageData(S, S);
+  const ad = aImg.data;
+  const rd = rImg.data;
+  const bd = bImg.data;
+
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      // Seamless tileable period via trig mapping
+      const ax = (x / S) * Math.PI * 2;
+      const ay = (y / S) * Math.PI * 2;
+      const n1 = fbm2D(Math.cos(ax) * 2.2 + 5.0, Math.sin(ax) * 2.2 + Math.cos(ay) * 2.2 + 5.0, 3);
+      const n2 = fbm2D(Math.sin(ay) * 5.0 + 11.0, Math.cos(ax) * 5.0 + 3.0, 2);
+      const grit = hash2(x, y) - 0.5;
+      const base = 52 + (n1 - 0.5) * 22 + (n2 - 0.5) * 14 + grit * 18;
+      const idx = (y * S + x) * 4;
+      ad[idx] = Math.max(0, Math.min(255, Math.round(base + 2)));
+      ad[idx + 1] = Math.max(0, Math.min(255, Math.round(base + 1)));
+      ad[idx + 2] = Math.max(0, Math.min(255, Math.round(base)));
+      ad[idx + 3] = 255;
+
+      const rv = Math.max(150, Math.min(248, Math.round(212 + (n1 - 0.5) * 38 + grit * 22)));
+      rd[idx] = rv;
+      rd[idx + 1] = rv;
+      rd[idx + 2] = rv;
+      rd[idx + 3] = 255;
+
+      const bv = Math.max(0, Math.min(255, Math.round(128 + (n2 - 0.5) * 34 + grit * 32)));
+      bd[idx] = bv;
+      bd[idx + 1] = bv;
+      bd[idx + 2] = bv;
+      bd[idx + 3] = 255;
+    }
+  }
+  aCtx.putImageData(aImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
+
+  cachedConcreteApron = {
+    map: configureTex(albedoC, true, 4, 4),
+    roughnessMap: configureTex(roughC, false, 4, 4),
+    bumpMap: configureTex(bumpC, false, 4, 4),
+  };
+  return cachedConcreteApron;
+}
+
+/**
+ * Aerospace Carbon-Fiber Composite + Re-Entry Soot PBR Maps for Falcon 9 Landing Legs (512 x 512)
+ * - Diagonal 2x2 twill carbon weave micro-texture, panel seams, thermal scorch near base/tip
+ */
+export function getCarbonLegPbrTextures(): PbrTextureSet {
+  if (cachedCarbonLeg) return cachedCarbonLeg;
+
+  const S = 512;
+  const [albedoC, aCtx] = makeCanvas(S, S);
+  const [roughC, rCtx] = makeCanvas(S, S);
+  const [bumpC, bCtx] = makeCanvas(S, S);
+
+  const aImg = aCtx.createImageData(S, S);
+  const rImg = rCtx.createImageData(S, S);
+  const bImg = bCtx.createImageData(S, S);
+  const ad = aImg.data;
+  const rd = rImg.data;
+  const bd = bImg.data;
+
+  for (let y = 0; y < S; y++) {
+    const v = y / S; // 0 = base hinge, 1 = leg tip
+    // Subtle thermal scorch / exhaust soot streaks near hinge & outer tip
+    const endScorch = Math.pow(Math.max(0, 1 - v * 2.8), 1.8) * 0.45 + Math.pow(Math.max(0, (v - 0.72) / 0.28), 1.7) * 0.35;
+    for (let x = 0; x < S; x++) {
+      const u = x / S;
+      // 2x2 diagonal carbon twill micro-weave pattern
+      const phase = ((x >> 1) + (y >> 1)) & 3;
+      const weave = phase < 2 ? 1.0 : -1.0;
+      const n1 = fbm2D(u * 6.5 + 2.1, v * 8.0 + 4.3, 3);
+      const streak = fbm2D(u * 14.0 + 9.2, v * 3.2, 3);
+      const grain = hash2(x, y) - 0.5;
+
+      // Subtle aerodynamic splice seams along the leg fairing
+      const seam =
+        Math.abs(v - 0.33) < 0.005 || Math.abs(v - 0.67) < 0.005 || Math.abs(u - 0.5) < 0.004 ? -9 : 0;
+
+      const base = 31 + weave * 3.8 + (n1 - 0.5) * 11 + (streak - 0.5) * 8 - endScorch * 10 + seam + grain * 4;
+      const idx = (y * S + x) * 4;
+      // Slightly warm charcoal-graphite carbon tone (just like flown Block 5 legs in sunlight)
+      ad[idx] = Math.max(10, Math.min(82, Math.round(base + 2)));
+      ad[idx + 1] = Math.max(10, Math.min(82, Math.round(base + 1)));
+      ad[idx + 2] = Math.max(11, Math.min(86, Math.round(base + 2)));
+      ad[idx + 3] = 255;
+
+      // Satin carbon finish (roughness ~0.40) roughened by matte soot (~0.78)
+      const rv = Math.max(76, Math.min(238, Math.round(108 + weave * 10 + endScorch * 92 + (n1 - 0.5) * 34)));
+      rd[idx] = rv;
+      rd[idx + 1] = rv;
+      rd[idx + 2] = rv;
+      rd[idx + 3] = 255;
+
+      const bv = Math.max(40, Math.min(220, Math.round(128 + weave * 16 + seam * 3 + grain * 10)));
+      bd[idx] = bv;
+      bd[idx + 1] = bv;
+      bd[idx + 2] = bv;
+      bd[idx + 3] = 255;
+    }
+  }
+  aCtx.putImageData(aImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
+
+  cachedCarbonLeg = {
+    map: configureTex(albedoC, true),
+    roughnessMap: configureTex(roughC, false),
+    bumpMap: configureTex(bumpC, false),
+  };
+  return cachedCarbonLeg;
 }
 
 /**

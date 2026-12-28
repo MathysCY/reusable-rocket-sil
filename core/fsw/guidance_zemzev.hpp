@@ -13,6 +13,14 @@ struct GuidanceOutput {
     bool request_ignition = false;
     bool feasible = true;
     double solver_time_ms = 0.0;
+    int ecos_iter = 0;
+    int ecos_exitflag = 0;
+    double ecos_pres = 0.0;
+    double ecos_dres = 0.0;
+    double lcvx_relax_gap = 0.0;
+    int scp_iters = 0;
+    double scp_step_norm = 0.0;
+    double scp_drag_credit_m_s = 0.0;
     std::vector<Vec3> planned_path_l;
 };
 
@@ -21,12 +29,18 @@ public:
     explicit GuidanceZemZev(const icd::VehicleParams& vp);
 
     /// Compute coast-phase hoverslam ignition decision
-    bool should_ignite(const NavState& nav, const Vec3& target_pad_l) const;
+    bool should_ignite(const NavState& nav,
+                       const Vec3& target_pad_l,
+                       icd::BurnProfile burn_profile = icd::BurnProfile::SINGLE_ENGINE,
+                       uint16_t engine_health_mask = 0x1FFu) const;
 
     /// Compute Powered Descent or Terminal Guidance specific thrust acceleration command
     GuidanceOutput compute(const NavState& nav,
                            const Vec3& target_pad_l,
-                           icd::FlightMode mode);
+                           icd::FlightMode mode,
+                           double deck_heave_m = 0.0,
+                           double deck_heave_vel_m_s = 0.0,
+                           int num_engines_active = 1);
 
     void reset();
 

@@ -8,11 +8,13 @@ interface MonteCarloPanelProps {
   wsConnected: boolean;
   onRunCampaign: (runs: number) => void;
   onSelectRun: (runId: number) => void;
+  onReplayRun?: (runId: number) => void;
   onReplayFeatured: (which: 'median' | 'worst') => void;
   selectedRunId: number | null;
 }
 
 type SortKey = 'run_id' | 'pos_error_m' | 'vz_touchdown_m_s' | 'wind_ground_m_s';
+type SpearmanMetric = 'spearman_pos_error' | 'spearman_prop_used' | 'spearman_vz_td';
 
 export const MonteCarloPanel: React.FC<MonteCarloPanelProps> = ({
   mcData,
@@ -20,6 +22,7 @@ export const MonteCarloPanel: React.FC<MonteCarloPanelProps> = ({
   wsConnected,
   onRunCampaign,
   onSelectRun,
+  onReplayRun,
   onReplayFeatured,
   selectedRunId,
 }) => {
@@ -27,6 +30,7 @@ export const MonteCarloPanel: React.FC<MonteCarloPanelProps> = ({
   const [searchId, setSearchId] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('pos_error_m');
   const [sortDesc, setSortDesc] = useState(true);
+  const [spearmanMetric, setSpearmanMetric] = useState<SpearmanMetric>('spearman_pos_error');
 
   const filteredRuns = useMemo(() => {
     if (!mcData) return [];
@@ -54,16 +58,46 @@ export const MonteCarloPanel: React.FC<MonteCarloPanelProps> = ({
       });
   }, [mcData, filter, searchId, sortKey, sortDesc]);
 
+  const sortedSensitivity = useMemo(() => {
+    if (!mcData) return [];
+    return [...mcData.sensitivity]
+      .sort((a, b) => Math.abs(b[spearmanMetric]) - Math.abs(a[spearmanMetric]))
+      .slice(0, 8);
+  }, [mcData, spearmanMetric]);
+
+  // Compact 10-bin histogram of landing radial errors
+  const histBins = useMemo(() => {
+    if (!mcData || mcData.runs.length === 0) return [];
+    const maxErr = Math.max(5.5, mcData.summary.max_pos_error_m);
+    const numBins = 10;
+    const binW = maxErr / numBins;
+    const bins = Array.from({ length: numBins }, (_, i) => ({
+      lo: i * binW,
+      hi: (i + 1) * binW,
+      count: 0,
+      overSpec: i * binW >= 5.0,
+    }));
+    for (const r of mcData.runs) {
+      const idx = Math.min(numBins - 1, Math.floor(r.outcome.pos_error_m / binW));
+      bins[idx].count++;
+    }
+    const maxCount = Math.max(1, ...bins.map((b) => b.count));
+    return bins.map((b) => ({ ...b, pct: (b.count / maxCount) * 100 }));
+  }, [mcData]);
+
+  const selectedRun = useMemo(() => {
+    if (!mcData || selectedRunId === null) return null;
+    return mcData.runs.find((r) => r.run_id === selectedRunId) ?? null;
+  }, [mcData, selectedRunId]);
+
   const toggleSort = (k: SortKey) => {
-    if (sortKey === k) {
-      setSortDesc((d) => !d);
-    } else {
+    if (sortKey === k) setSortDesc((d) => !d);
+    else {
       setSortKey(k);
       setSortDesc(true);
     }
   };
 
-  // Structural skeleton matching final KPI + Bullseye + Table geometry (zero layout shift)
   if (loading) {
     return (
       <div className="space-y-2.5" aria-busy="true" aria-label="Calcul campagne Monte-Carlo en cours">
@@ -88,13 +122,13 @@ export const MonteCarloPanel: React.FC<MonteCarloPanelProps> = ({
         <BarChart3 size={20} strokeWidth={1.75} className="mb-2 text-text-muted" aria-hidden="true" />
         <div className="text-[13px] font-medium text-text-primary">Aucune campagne Monte-Carlo</div>
         <p className="mt-1 text-[12px] text-text-muted">
-          Exécutez 100 atterrissages dispersés en parallèle (C++ 12 threads) pour évaluer CEP50/CEP95 et sensibilités.
+          Exécutez 100 atterrissages dispersés en parallèle (C++ multi-thread) pour évaluer CEP50/95/99 et sensibilités.
         </p>
         <button
           type="button"
           disabled={!wsConnected}
           onClick={() => onRunCampaign(100)}
-          className="mt-3 flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 text-[12px] font-medium text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-45"
+          className="mt-3 flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 text-[12px] font-medium text-accent-fg transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-45"
         >
           <RefreshCw size={13} strokeWidth={1.75} aria-hidden="true" />
           <span>Lancer 100 vols Monte-Carlo</span>
@@ -113,6 +147,8 @@ export const MonteCarloPanel: React.FC<MonteCarloPanelProps> = ({
   const sy = (y: number) => cy - y * sc;
   const [mx, my] = s.mean_landing_xy_m;
 
+  const failureEntries = Object.entries(s.failure_counts ?? {}).sort((a, b) => b[1] - a[1]);
+
   return (
     <div className="flex flex-col gap-2.5">
       {/* Header */}
@@ -129,7 +165,7 @@ export const MonteCarloPanel: React.FC<MonteCarloPanelProps> = ({
           type="button"
           disabled={!wsConnected}
           onClick={() => onRunCampaign(100)}
-          className="flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-accent px-2.5 text-[11.5px] font-medium text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-45"
+          className="flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-accent px-2.5 text-[11.5px] font-medium text-accent-fg transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-45"
         >
           <RefreshCw size={12} strokeWidth={1.75} aria-hidden="true" />
           <span>Relancer 100×</span>
@@ -139,49 +175,69 @@ export const MonteCarloPanel: React.FC<MonteCarloPanelProps> = ({
       {/* KPI Strip */}
       <div className="grid grid-cols-2 gap-1.5">
         <div className="rounded-lg border border-border-default bg-elevated px-2.5 py-2">
-          <div className="text-[10.5px] text-text-muted">Taux de succès</div>
+          <div className="text-[10px] text-text-muted">Taux de succès</div>
           <div className="mt-0.5 flex items-baseline gap-1.5 font-mono tabular-nums">
             <span
-              className={`text-[15px] font-semibold ${
+              className={`text-[14.5px] font-semibold ${
                 s.success_rate_pct >= 95 ? 'text-status-ok' : 'text-status-warn'
               }`}
             >
               {s.success_rate_pct.toFixed(1)}%
             </span>
-            <span className="text-[10.5px] text-text-muted">
+            <span className="text-[10px] text-text-muted">
               {s.successes}/{s.total_runs}
             </span>
           </div>
         </div>
         <div className="rounded-lg border border-border-default bg-elevated px-2.5 py-2">
-          <div className="text-[10.5px] text-text-muted">CEP50 / CEP95</div>
-          <div className="mt-0.5 flex items-baseline gap-1.5 font-mono tabular-nums">
-            <span className="text-[15px] font-semibold text-text-primary">{s.cep50_m.toFixed(2)}m</span>
-            <span className="text-[10.5px] text-text-muted">P95 {s.cep95_m.toFixed(2)}m</span>
+          <div className="text-[10px] text-text-muted">CEP50 / 95 / 99</div>
+          <div className="mt-0.5 flex items-baseline gap-1 font-mono tabular-nums">
+            <span className="text-[14px] font-semibold text-text-primary">{s.cep50_m.toFixed(2)}m</span>
+            <span className="text-[9.5px] text-text-muted">
+              {s.cep95_m.toFixed(1)}/{(s.cep99_m ?? s.max_pos_error_m).toFixed(1)}
+            </span>
           </div>
         </div>
         <div className="rounded-lg border border-border-default bg-elevated px-2.5 py-2">
-          <div className="text-[10.5px] text-text-muted">Vz Toucher</div>
+          <div className="text-[10px] text-text-muted">Vz / Vxy (P95)</div>
           <div className="mt-0.5 flex items-baseline gap-1.5 font-mono tabular-nums">
-            <span className="text-[14px] font-semibold text-text-primary">{s.mean_vz_td_m_s.toFixed(2)}</span>
-            <span className="text-[10.5px] text-text-muted">P95 {s.p95_vz_td_m_s.toFixed(2)} m/s</span>
+            <span className="text-[13.5px] font-semibold text-text-primary">{s.p95_vz_td_m_s.toFixed(2)}</span>
+            <span className="text-[10px] text-text-muted">
+              / {(s.p95_vxy_td_m_s ?? 0).toFixed(2)} m/s
+            </span>
           </div>
         </div>
         <div className="rounded-lg border border-border-default bg-elevated px-2.5 py-2">
-          <div className="text-[10.5px] text-text-muted">Inclinaison</div>
+          <div className="text-[10px] text-text-muted">Tilt / G (P95)</div>
           <div className="mt-0.5 flex items-baseline gap-1.5 font-mono tabular-nums">
-            <span className="text-[14px] font-semibold text-text-primary">{s.mean_tilt_td_deg.toFixed(2)}°</span>
-            <span className="text-[10.5px] text-text-muted">P95 {s.p95_tilt_td_deg.toFixed(2)}°</span>
+            <span className="text-[13.5px] font-semibold text-text-primary">{s.p95_tilt_td_deg.toFixed(2)}°</span>
+            <span className="text-[10px] text-text-muted">
+              · {(s.p95_max_g_load ?? 0).toFixed(1)} g
+            </span>
           </div>
         </div>
       </div>
+
+      {/* Failure-Mode Pareto Pills (if any failures) */}
+      {failureEntries.length > 0 && (
+        <div className="flex flex-wrap gap-1 rounded-lg border border-status-danger/30 bg-status-danger/8 px-2.5 py-1.5">
+          {failureEntries.map(([reason, count]) => (
+            <span
+              key={reason}
+              className="rounded border border-status-danger/35 bg-canvas/75 px-1.5 py-0.5 font-mono text-[9.5px] text-status-danger"
+            >
+              {reason}: {count}
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* Featured Replays */}
       <div className="grid grid-cols-2 gap-1.5">
         <button
           type="button"
           onClick={() => onReplayFeatured('median')}
-          className="flex h-7 items-center justify-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11.5px] font-medium text-text-primary transition-colors hover:bg-hover"
+          className="flex h-7 items-center justify-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11px] font-medium text-text-primary transition-colors hover:bg-hover"
         >
           <Play size={11} strokeWidth={1.75} aria-hidden="true" />
           <span className="truncate">Médian (#{s.median_run_id})</span>
@@ -189,7 +245,7 @@ export const MonteCarloPanel: React.FC<MonteCarloPanelProps> = ({
         <button
           type="button"
           onClick={() => onReplayFeatured('worst')}
-          className="flex h-7 items-center justify-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11.5px] font-medium text-text-primary transition-colors hover:bg-hover"
+          className="flex h-7 items-center justify-center gap-1.5 rounded-md border border-border-default bg-elevated px-2 text-[11px] font-medium text-text-primary transition-colors hover:bg-hover"
         >
           <Play size={11} strokeWidth={1.75} aria-hidden="true" />
           <span className="truncate">
@@ -197,6 +253,32 @@ export const MonteCarloPanel: React.FC<MonteCarloPanelProps> = ({
           </span>
         </button>
       </div>
+
+      {/* Selected Run Inspector + Instant 3D Replay CTA */}
+      {selectedRun && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-accent/40 bg-accent-muted px-2.5 py-2">
+          <div className="min-w-0 font-mono text-[10px] tabular-nums">
+            <div className="font-semibold text-text-primary">
+              Tir #{selectedRun.run_id} · {selectedRun.outcome.success ? 'PASS' : selectedRun.outcome.failure_reason}
+            </div>
+            <div className="truncate text-text-secondary">
+              Err {selectedRun.outcome.pos_error_m.toFixed(2)}m · Vent {selectedRun.inputs.wind_ground_m_s.toFixed(1)}m/s · Rafale {selectedRun.inputs.gust_peak_m_s.toFixed(0)}m/s
+            </div>
+          </div>
+          {onReplayRun && (
+            <button
+              type="button"
+              disabled={!wsConnected}
+              title={wsConnected ? 'Rejouer ce tir exact en 3D (calcul C++ < 20 ms)' : 'Requiert la liaison SIL C++'}
+              onClick={() => onReplayRun(selectedRun.run_id)}
+              className="flex h-7 shrink-0 items-center gap-1 rounded-md bg-accent px-2 text-[11px] font-medium text-accent-fg hover:bg-accent-hover disabled:opacity-45"
+            >
+              <Play size={10} />
+              <span>Rejouer 3D</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 2D Bullseye Dispersion SVG */}
       <div className="rounded-lg border border-border-default bg-canvas p-1.5">
@@ -266,11 +348,14 @@ export const MonteCarloPanel: React.FC<MonteCarloPanelProps> = ({
                 stroke={sel ? 'var(--text-primary)' : 'var(--bg-canvas)'}
                 strokeWidth={sel ? 1.3 : 0.5}
                 className="cursor-pointer"
-                onClick={() => onSelectRun(r.run_id)}
+                onClick={() => {
+                  onSelectRun(r.run_id);
+                  if (wsConnected && onReplayRun) onReplayRun(r.run_id);
+                }}
               >
                 <title>
                   Tir #{r.run_id} | err={r.outcome.pos_error_m.toFixed(2)}m | Vz={r.outcome.vz_touchdown_m_s.toFixed(2)}
-                  m/s | Vent={r.inputs.wind_ground_m_s.toFixed(1)}m/s
+                  m/s | Cliquer pour rejouer en 3D
                 </title>
               </circle>
             );
@@ -278,26 +363,75 @@ export const MonteCarloPanel: React.FC<MonteCarloPanelProps> = ({
         </svg>
       </div>
 
-      {/* Spearman Sensitivity */}
-      <div className="space-y-1.5 rounded-lg border border-border-default bg-elevated p-2.5">
-        <div className="text-[10.5px] font-medium uppercase tracking-wider text-text-muted">
-          Sensibilité Spearman (vs Erreur Pad)
+      {/* Compact Dispersion Histogram */}
+      {histBins.length > 0 && (
+        <div className="rounded-lg border border-border-default bg-elevated p-2.5">
+          <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium uppercase tracking-wider text-text-muted">
+            <span>Distribution Erreur Pad (m)</span>
+            <span className="font-mono">Max {s.max_pos_error_m.toFixed(2)}m</span>
+          </div>
+          <div className="flex h-10 items-end gap-1">
+            {histBins.map((b, i) => (
+              <div key={i} className="flex h-full flex-1 flex-col justify-end" title={`${b.lo.toFixed(1)}–${b.hi.toFixed(1)} m : ${b.count} tirs`}>
+                <div
+                  className={`w-full rounded-t-sm ${b.overSpec ? 'bg-status-danger/80' : 'bg-accent/80'}`}
+                  style={{ height: `${Math.max(4, b.pct)}%` }}
+                />
+              </div>
+            ))}
+          </div>
+          <div className="mt-1 flex justify-between font-mono text-[8.5px] text-text-muted">
+            <span>0 m</span>
+            <span>5.0 m (spec)</span>
+            <span>{Math.max(5.5, s.max_pos_error_m).toFixed(1)} m</span>
+          </div>
         </div>
-        {mcData.sensitivity.slice(0, 5).map((item) => {
-          const pct = Math.min(100, Math.abs(item.spearman_pos_error) * 100);
+      )}
+
+      {/* Spearman Sensitivity with Metric Selector */}
+      <div className="space-y-1.5 rounded-lg border border-border-default bg-elevated p-2.5">
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-[10px] font-medium uppercase tracking-wider text-text-muted">
+            Sensibilité Spearman
+          </span>
+          <div className="flex rounded border border-border-default bg-canvas p-0.5 text-[9.5px]">
+            {(
+              [
+                ['spearman_pos_error', 'Pad'],
+                ['spearman_prop_used', 'Ergols'],
+                ['spearman_vz_td', 'Vz'],
+              ] as Array<[SpearmanMetric, string]>
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setSpearmanMetric(k)}
+                className={`h-4.5 rounded px-1.5 font-medium ${
+                  spearmanMetric === k ? 'bg-active text-text-primary' : 'text-text-muted hover:text-text-primary'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        </div>
+        {sortedSensitivity.map((item) => {
+          const val = item[spearmanMetric];
+          const pct = Math.min(100, Math.abs(val) * 100);
           return (
-            <div key={item.parameter} className="grid grid-cols-[120px_1fr_38px] items-center gap-2 text-[11px]">
-              <code className="truncate font-mono text-[10.5px] text-text-secondary" title={item.parameter}>
+            <div key={item.parameter} className="grid grid-cols-[124px_1fr_38px] items-center gap-2 text-[10.5px]">
+              <code className="truncate font-mono text-[10px] text-text-secondary" title={item.parameter}>
                 {item.parameter}
               </code>
               <div className="h-1.5 overflow-hidden rounded-full bg-active">
                 <div
-                  className={item.spearman_pos_error >= 0 ? 'h-full bg-accent' : 'h-full bg-text-secondary'}
+                  className={val >= 0 ? 'h-full bg-accent' : 'h-full bg-status-warn'}
                   style={{ width: `${pct}%` }}
                 />
               </div>
-              <span className="text-right font-mono text-[10.5px] tabular-nums text-text-primary">
-                {item.spearman_pos_error.toFixed(2)}
+              <span className="text-right font-mono text-[10px] tabular-nums text-text-primary">
+                {val >= 0 ? '+' : ''}
+                {val.toFixed(2)}
               </span>
             </div>
           );
@@ -383,6 +517,10 @@ export const MonteCarloPanel: React.FC<MonteCarloPanelProps> = ({
                     <tr
                       key={r.run_id}
                       onClick={() => onSelectRun(r.run_id)}
+                      onDoubleClick={() => {
+                        onSelectRun(r.run_id);
+                        if (wsConnected && onReplayRun) onReplayRun(r.run_id);
+                      }}
                       className={`cursor-pointer transition-colors ${
                         sel ? 'bg-accent-muted text-text-primary' : 'text-text-secondary hover:bg-hover'
                       }`}

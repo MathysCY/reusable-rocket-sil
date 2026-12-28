@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AccentPreset, AppPreferences, MissionProfile, ThemePreset } from '../types';
+import { normalizeMissionProfile } from './missionProfiles';
 
-const PREFS_KEY = 'rocket_sil_prefs_v3';
-const PROFILES_KEY = 'rocket_sil_custom_profiles_v3';
+const PREFS_KEY = 'rocket_sil_prefs_v4';
+const PROFILES_KEY = 'rocket_sil_custom_profiles_v4';
 
 export function getDefaultWsUrl(): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -11,11 +12,27 @@ export function getDefaultWsUrl(): string {
 
 export function getDefaultPreferences(): AppPreferences {
   return {
+    uiMode: 'engineer',
     theme: 'obsidian',
     accent: 'blue',
     density: 'compact',
     radiusStyle: 'balanced',
     units: 'si',
+    telemetryDecimals: 2,
+    audioVolume: 65,
+    audioMix: {
+      engine: 100,
+      aero: 100,
+      rcs: 100,
+    },
+    simulation: {
+      defaultSpeed: 1,
+      defaultCamera: 'director',
+      defaultSky: 'golden',
+      defaultQuality: 'cinema',
+      autoExpandTelemetry: true,
+      showStartupPrompt: true,
+    },
     visibleModules: {
       adi: true,
       tvcScope: true,
@@ -30,15 +47,21 @@ export function getDefaultPreferences(): AppPreferences {
     visibleCharts: {
       altVz: true,
       eskfPos: true,
-      eskfHealth: false,
+      eskfHealth: true,
       propTwr: true,
       tvcAtt: true,
       aeroMach: true,
-      loadsContact: false,
+      loadsContact: true,
+      qAlphaThermal: true,
+      eskfNees: true,
+      propInternal: true,
     },
     render3d: {
       fov: 44,
       cameraShake: 75,
+      bloomIntensity: 100,
+      vignetteEnabled: true,
+      showIipReticle: true,
       groundParticles: true,
       shadows: true,
     },
@@ -74,6 +97,13 @@ const THEME_PALETTES: Record<
     elevated: '#1e222a',
     hover: '#262b35',
     active: '#2e3440',
+  },
+  midnight: {
+    canvas: '#050811',
+    surface: '#0b101d',
+    elevated: '#12192c',
+    hover: '#1a233b',
+    active: '#222f4d',
   },
 };
 
@@ -143,6 +173,10 @@ function loadSavedPreferences(): AppPreferences {
     return {
       ...def,
       ...p,
+      // Always start in Engineer GNC view by default on launch
+      uiMode: 'engineer',
+      audioMix: { ...def.audioMix, ...(p.audioMix || {}) },
+      simulation: { ...def.simulation, ...(p.simulation || {}) },
       visibleModules: { ...def.visibleModules, ...(p.visibleModules || {}) },
       visibleCharts: { ...def.visibleCharts, ...(p.visibleCharts || {}) },
       render3d: { ...def.render3d, ...(p.render3d || {}) },
@@ -158,7 +192,7 @@ function loadSavedCustomProfiles(): MissionProfile[] {
     const raw = window.localStorage.getItem(PROFILES_KEY);
     if (!raw) return [];
     const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr : [];
+    return Array.isArray(arr) ? arr.map((x) => normalizeMissionProfile(x)) : [];
   } catch {
     return [];
   }
@@ -191,7 +225,7 @@ export function useAppPreferences() {
 
   const saveCustomProfile = useCallback((profile: MissionProfile) => {
     setCustomProfiles((prev) => {
-      const clean: MissionProfile = { ...profile, builtin: false };
+      const clean: MissionProfile = { ...normalizeMissionProfile(profile), builtin: false };
       const idx = prev.findIndex((p) => p.id === clean.id);
       if (idx >= 0) {
         const next = [...prev];
