@@ -1,0 +1,7 @@
+.git
+build/
+web_viz/node_modules/
+web_viz/dist/
+web_viz/dev-dist/
+*.log
+*.webm

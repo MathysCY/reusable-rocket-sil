@@ -14,6 +14,7 @@ const ROOT = path.resolve(__dirname, '..');
 const CLI_PATH = path.join(ROOT, 'build', process.platform === 'win32' ? 'rocket_cli.exe' : 'rocket_cli');
 const OUTPUTS_DIR = path.join(ROOT, 'outputs');
 const DIST_DIR = path.join(ROOT, 'web_viz', 'dist');
+const HOST = process.env.SIL_WS_HOST || '127.0.0.1';
 const PORT = Number(process.env.SIL_WS_PORT || 8765);
 
 const MIME_TYPES = {
@@ -391,6 +392,6 @@ wss.on('connection', (ws) => {
   });
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`[ws_bridge] Rocket SIL Unified Server (PWA + API + WS) -> http://127.0.0.1:${PORT}`);
+server.listen(PORT, HOST, () => {
+  console.log(`[ws_bridge] Rocket SIL Unified Server (PWA + API + WS) -> http://${HOST}:${PORT}`);
 });

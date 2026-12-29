@@ -7,6 +7,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
+find_package(Threads REQUIRED)
+
 set(TP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
 
 # 1. Eigen3 3.4.1 (header-only)
@@ -53,6 +55,12 @@ target_include_directories(ecos PUBLIC
     "${ECOS_DIR}/external/ldl/include"
 )
 target_compile_definitions(ecos PUBLIC DCTRLC=0 LDL_LONG DLONG)
+if(UNIX AND NOT APPLE)
+    target_compile_definitions(ecos PRIVATE _POSIX_C_SOURCE=200809L)
+endif()
+if(UNIX)
+    target_link_libraries(ecos PUBLIC m)
+endif()
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(ecos PRIVATE -O3 -w)
 endif()
@@ -115,7 +123,7 @@ add_library(rocket_sil STATIC
     core/sil_harness/trade_study_engine.cpp
 )
 target_include_directories(rocket_sil PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/core/sil_harness")
-target_link_libraries(rocket_sil PUBLIC rocket_plant rocket_fsw nlohmann_json_headers PRIVATE project_warnings)
+target_link_libraries(rocket_sil PUBLIC rocket_plant rocket_fsw nlohmann_json_headers Threads::Threads PRIVATE project_warnings)
 
 # ==============================================================================
 # TARGET 5: rocket_cli (CLI for single flights, Monte-Carlo, and Live Web SIL)
