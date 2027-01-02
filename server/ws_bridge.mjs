@@ -158,6 +158,12 @@ wss.on('connection', (ws) => {
   let speedMult = 1.0;
   let timer = null;
   let inFlightSteps = 0;
+  let currentFlightId = 0;
+  let awaitingInitAck = false;
+  let flightEnded = false;
+  let lastSentSimTime = 0;
+  let clientRenderTime = 0;
+  let hasClientClock = false;
 
   const sendToCli = (obj) => {
     if (child.stdin.writable) {
@@ -173,17 +179,28 @@ wss.on('connection', (ws) => {
     }
   };
 
+  const shouldStepNow = () => {
+    if (!running || awaitingInitAck || flightEnded || inFlightSteps >= 2) return false;
+    // Flow control / backpressure: once the 3D client reports its render clock, never outrun it by > maxLead!
+    if (hasClientClock) {
+      const maxLead = Math.max(0.35, 0.45 * speedMult);
+      if (lastSentSimTime - clientRenderTime > maxLead) return false;
+    }
+    return true;
+  };
+
   const startLoop = () => {
     stopLoop();
+    if (awaitingInitAck || flightEnded) return;
     running = true;
     const intervalMs = speedMult < 0.5 ? Math.round(10 / Math.max(0.2, speedMult)) : 20;
     const ticksPerStep = speedMult < 0.5 ? 1 : Math.max(1, Math.round(2 * speedMult));
-    for (let p = 0; p < 3; p++) {
+    if (shouldStepNow()) {
       inFlightSteps++;
       sendToCli({ cmd: 'step', ticks: ticksPerStep });
     }
     timer = setInterval(() => {
-      if (!running || inFlightSteps >= 4) return;
+      if (!shouldStepNow()) return;
       inFlightSteps++;
       sendToCli({ cmd: 'step', ticks: ticksPerStep });
     }, intervalMs);
@@ -192,11 +209,38 @@ wss.on('connection', (ws) => {
   rl.on('line', (line) => {
     try {
       const msg = JSON.parse(line);
+      if (msg.type === 'init_ack') {
+        awaitingInitAck = false;
+        flightEnded = false;
+        inFlightSteps = 0;
+        lastSentSimTime = 0;
+        clientRenderTime = 0;
+        hasClientClock = false;
+        msg.flight_id = currentFlightId;
+        if (ws.readyState === ws.OPEN) {
+          ws.send(JSON.stringify(msg));
+        }
+        startLoop();
+        return;
+      }
       if (msg.type === 'frame') {
         inFlightSteps = Math.max(0, inFlightSteps - 1);
+        // Drop stale frames from a previous flight (before new init_ack) or trailing extra steps after landing!
+        if (awaitingInitAck || flightEnded) {
+          return;
+        }
+        if (msg.frame && typeof msg.frame.t === 'number') {
+          lastSentSimTime = msg.frame.t;
+        }
         if (!msg.active) {
+          flightEnded = true;
           stopLoop();
         }
+        msg.flight_id = currentFlightId;
+        if (ws.readyState === ws.OPEN) {
+          ws.send(JSON.stringify(msg));
+        }
+        return;
       }
       if (ws.readyState === ws.OPEN) {
         ws.send(line);
@@ -216,7 +260,13 @@ wss.on('connection', (ws) => {
       switch (msg.type) {
         case 'start':
           stopLoop();
+          currentFlightId++;
+          awaitingInitAck = true;
+          flightEnded = false;
           inFlightSteps = 0;
+          lastSentSimTime = 0;
+          clientRenderTime = 0;
+          hasClientClock = false;
           speedMult = Number(msg.speed || 1.0);
           sendToCli({
             ...msg,
@@ -229,17 +279,23 @@ wss.on('connection', (ws) => {
             wind_dir_deg: msg.wind_dir_deg !== undefined ? Number(msg.wind_dir_deg) : -26.5,
             seed: Number(msg.seed || 42),
           });
-          startLoop();
+          // startLoop() will be invoked cleanly once init_ack arrives from rocket_cli!
+          break;
+        case 'client_clock':
+          if (msg.flight_id === currentFlightId && typeof msg.t === 'number' && Number.isFinite(msg.t)) {
+            clientRenderTime = msg.t;
+            hasClientClock = true;
+          }
           break;
         case 'pause':
           stopLoop();
           break;
         case 'resume':
-          if (!running) startLoop();
+          if (!running && !awaitingInitAck && !flightEnded) startLoop();
           break;
         case 'set_speed':
           speedMult = Math.max(0.25, Math.min(4.0, Number(msg.speed || 1.0)));
-          if (running) startLoop();
+          if (running && !awaitingInitAck && !flightEnded) startLoop();
           break;
         case 'inject_gust':
           sendToCli({
@@ -324,6 +380,7 @@ wss.on('connection', (ws) => {
           break;
         case 'run_trade_study':
           stopLoop();
+          flightEnded = true;
           inFlightSteps = 0;
           sendToCli({
             ...msg,
@@ -334,6 +391,7 @@ wss.on('connection', (ws) => {
           break;
         case 'replay_trade_cell':
           stopLoop();
+          flightEnded = true;
           inFlightSteps = 0;
           sendToCli({
             cmd: 'replay_trade_cell',
@@ -343,6 +401,7 @@ wss.on('connection', (ws) => {
           break;
         case 'run_mc':
           stopLoop();
+          flightEnded = true;
           inFlightSteps = 0;
           sendToCli({
             ...msg,
@@ -355,6 +414,7 @@ wss.on('connection', (ws) => {
           break;
         case 'replay_mc_run':
           stopLoop();
+          flightEnded = true;
           inFlightSteps = 0;
           sendToCli({
             ...msg,
@@ -364,6 +424,7 @@ wss.on('connection', (ws) => {
           break;
         case 'compare':
           stopLoop();
+          flightEnded = true;
           inFlightSteps = 0;
           sendToCli({
             ...msg,

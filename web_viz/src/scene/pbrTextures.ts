@@ -13,6 +13,7 @@ let cachedLz1Pad: PbrTextureSet | null = null;
 let cachedConcreteApron: PbrTextureSet | null = null;
 let cachedCarbonLeg: PbrTextureSet | null = null;
 let cachedSmokeSprite: THREE.CanvasTexture | null = null;
+let cachedFloridaFoliage: { pineMap: THREE.CanvasTexture; scrubMap: THREE.CanvasTexture } | null = null;
 
 function hash2(x: number, y: number): number {
   const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
@@ -529,9 +530,10 @@ export function getAsdsDeckPbrTextures(): PbrTextureSet {
 }
 
 /**
- * Ultra-Crisp 2K (2048 x 2048) Cape Canaveral LZ-1 Concrete Landing Pad PBR Maps:
- * - Poured concrete expansion-joint slabs, aggregate grain, blast-scorch charcoal center
- * - Weathered yellow safety ring, crisp inner white bullseye, compass ticks & iconic LZ-1 stencil
+ * Ultra-Crisp 2K (2048 x 2048) Cape Canaveral LZ-1 Sunlit Florida Concrete Landing Pad PBR Maps:
+ * - Authentic weathered light-gray SpaceX Portland concrete matching the 26 cm/px satellite blast apron
+ * - Poured concrete expansion-joint slabs, aggregate grain, charcoal RP-1 exhaust blast-scorch center
+ * - Crisp SpaceX white bullseye, high-visibility yellow safety ring, compass ticks & LZ-1 stencil
  */
 export function getLz1PadPbrTextures(): PbrTextureSet {
   if (cachedLz1Pad) return cachedLz1Pad;
@@ -541,35 +543,35 @@ export function getLz1PadPbrTextures(): PbrTextureSet {
   const [roughC, rCtx] = makeCanvas(S, S);
   const [bumpC, bCtx] = makeCanvas(S, S);
 
-  aCtx.fillStyle = '#4B5056';
+  aCtx.fillStyle = '#B8B5AC';
   aCtx.fillRect(0, 0, S, S);
-  rCtx.fillStyle = '#dcdcdc';
+  rCtx.fillStyle = '#e0e0e0';
   rCtx.fillRect(0, 0, S, S);
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, S, S);
 
-  // Poured heavy reinforced concrete slabs (16 x 16 grid) with recessed expansion joints
+  // Poured heavy reinforced sunlit concrete slabs (16 x 16 grid) with recessed expansion joints
   const slab = 128;
   for (let y = 0; y < S; y += slab) {
     for (let x = 0; x < S; x += slab) {
-      const v = 74 + Math.round((hash2(x, y) - 0.5) * 14);
-      aCtx.fillStyle = `rgb(${v + 2}, ${v + 1}, ${v - 1})`;
+      const v = 176 + Math.round((hash2(x, y) - 0.5) * 16);
+      aCtx.fillStyle = `rgb(${v + 4}, ${v + 1}, ${v - 7})`;
       aCtx.fillRect(x + 2, y + 2, slab - 4, slab - 4);
 
-      aCtx.strokeStyle = 'rgba(22, 24, 28, 0.45)';
+      aCtx.strokeStyle = 'rgba(72, 70, 64, 0.34)';
       aCtx.lineWidth = 3;
       aCtx.strokeRect(x, y, slab, slab);
 
-      bCtx.strokeStyle = '#383838';
+      bCtx.strokeStyle = '#3c3c3c';
       bCtx.lineWidth = 4;
       bCtx.strokeRect(x, y, slab, slab);
-      bCtx.strokeStyle = '#9a9a9a';
+      bCtx.strokeStyle = '#a0a0a0';
       bCtx.lineWidth = 1.5;
       bCtx.strokeRect(x + 3, y + 3, slab - 6, slab - 6);
     }
   }
 
-  // Pixel-level concrete aggregate micro-grain, weathering stains, blast scorch & roughness/bump relief
+  // Pixel-level concrete aggregate micro-grain, weathering stains, blast scorch & warm outer apron blend
   const aImg = aCtx.getImageData(0, 0, S, S);
   const rImg = rCtx.getImageData(0, 0, S, S);
   const bImg = bCtx.getImageData(0, 0, S, S);
@@ -589,32 +591,37 @@ export function getLz1PadPbrTextures(): PbrTextureSet {
       const nMicro = fbm2D(x * 0.045 + 11.4, y * 0.045 + 3.2, 2);
       const grit = hash2(x, y) - 0.5;
 
-      // Radial exhaust impingement scorch rays from past Falcon 9 landings
+      // Radial RP-1 exhaust impingement scorch rays from past Falcon 9 landings (centered on impact zone)
       const rays = 0.85 + 0.25 * fbm2D(Math.cos(ang) * 3.0 + 4.0, Math.sin(ang) * 3.0 + dist * 4.0, 3);
-      const blast = Math.max(0, 1 - dist / (0.58 * rays));
-      const scorch = Math.pow(blast, 1.85) * 0.72;
-      const outerMoss = Math.max(0, (dist - 0.78) * 3.2) * Math.max(0, nMacro - 0.45) * 0.55;
+      const blast = Math.max(0, 1 - dist / (0.56 * rays));
+      const scorch = Math.pow(blast, 1.75) * 0.68;
+      // Seamless blend near outer pad perimeter (dist > 0.84) into sun-bleached Cape Canaveral crushed limestone apron
+      const outerBleach = Math.max(0, Math.min(1, (dist - 0.82) / 0.16));
 
       const idx = (y * S + x) * 4;
-      let r = ad[idx] + (nMacro - 0.5) * 20 + (nMicro - 0.5) * 14 + grit * 20;
-      let g = ad[idx + 1] + (nMacro - 0.5) * 19 + (nMicro - 0.5) * 14 + grit * 20;
-      let b = ad[idx + 2] + (nMacro - 0.5) * 17 + (nMicro - 0.5) * 13 + grit * 20;
+      let r = ad[idx] + (nMacro - 0.5) * 20 + (nMicro - 0.5) * 14 + grit * 18;
+      let g = ad[idx + 1] + (nMacro - 0.5) * 19 + (nMicro - 0.5) * 14 + grit * 18;
+      let b = ad[idx + 2] + (nMacro - 0.5) * 17 + (nMicro - 0.5) * 13 + grit * 16;
 
-      // Blend charcoal rocket exhaust scorch & subtle outer Florida humidity darkening
-      r = r * (1 - scorch) + 19 * scorch - outerMoss * 22;
-      g = g * (1 - scorch) + 18 * scorch - outerMoss * 14;
-      b = b * (1 - scorch) + 18 * scorch - outerMoss * 26;
+      // Blend charcoal rocket exhaust scorch in center, sun-bleached limestone dust at perimeter
+      r = r * (1 - scorch) + 46 * scorch;
+      g = g * (1 - scorch) + 45 * scorch;
+      b = b * (1 - scorch) + 44 * scorch;
+
+      r = r * (1 - outerBleach * 0.65) + 216 * (outerBleach * 0.65);
+      g = g * (1 - outerBleach * 0.65) + 207 * (outerBleach * 0.65);
+      b = b * (1 - outerBleach * 0.65) + 188 * (outerBleach * 0.65);
 
       ad[idx] = Math.max(0, Math.min(255, Math.round(r)));
       ad[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
       ad[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
 
-      const rough = Math.max(125, Math.min(248, Math.round(205 + (nMacro - 0.5) * 42 + grit * 24 - scorch * 38)));
+      const rough = Math.max(145, Math.min(250, Math.round(218 + (nMacro - 0.5) * 34 + grit * 20 - scorch * 28)));
       rd[idx] = rough;
       rd[idx + 1] = rough;
       rd[idx + 2] = rough;
 
-      const bv = Math.max(0, Math.min(255, Math.round(bd[idx] + (nMicro - 0.5) * 26 + grit * 24)));
+      const bv = Math.max(0, Math.min(255, Math.round(bd[idx] + (nMicro - 0.5) * 26 + grit * 22)));
       bd[idx] = bv;
       bd[idx + 1] = bv;
       bd[idx + 2] = bv;
@@ -625,56 +632,68 @@ export function getLz1PadPbrTextures(): PbrTextureSet {
   bCtx.putImageData(bImg, 0, 0);
 
   aCtx.save();
-  // Outer Cape Canaveral yellow safety perimeter ring
-  aCtx.strokeStyle = 'rgba(234, 179, 8, 0.86)';
-  aCtx.lineWidth = 28;
+  // Outer Cape Canaveral high-contrast dark border + yellow safety perimeter ring
+  aCtx.strokeStyle = 'rgba(38, 42, 48, 0.55)';
+  aCtx.lineWidth = 42;
   aCtx.beginPath();
-  aCtx.arc(half, half, S * 0.445, 0, Math.PI * 2);
+  aCtx.arc(half, half, S * 0.435, 0, Math.PI * 2);
+  aCtx.stroke();
+
+  aCtx.strokeStyle = 'rgba(234, 179, 8, 0.92)';
+  aCtx.lineWidth = 24;
+  aCtx.beginPath();
+  aCtx.arc(half, half, S * 0.435, 0, Math.PI * 2);
   aCtx.stroke();
 
   // Secondary dashed approach clearance ring
-  aCtx.strokeStyle = 'rgba(241, 245, 249, 0.34)';
+  aCtx.strokeStyle = 'rgba(32, 38, 48, 0.42)';
   aCtx.lineWidth = 8;
   aCtx.setLineDash([36, 28]);
   aCtx.beginPath();
-  aCtx.arc(half, half, S * 0.35, 0, Math.PI * 2);
+  aCtx.arc(half, half, S * 0.34, 0, Math.PI * 2);
   aCtx.stroke();
   aCtx.setLineDash([]);
 
-  // Primary white SpaceX bullseye circle
-  aCtx.strokeStyle = 'rgba(241, 245, 249, 0.84)';
-  aCtx.lineWidth = 24;
+  // Primary SpaceX dark-edged crisp white bullseye circle
+  aCtx.strokeStyle = 'rgba(25, 30, 38, 0.45)';
+  aCtx.lineWidth = 34;
+  aCtx.beginPath();
+  aCtx.arc(half, half, S * 0.245, 0, Math.PI * 2);
+  aCtx.stroke();
+
+  aCtx.strokeStyle = 'rgba(248, 250, 252, 0.94)';
+  aCtx.lineWidth = 22;
   aCtx.beginPath();
   aCtx.arc(half, half, S * 0.245, 0, Math.PI * 2);
   aCtx.stroke();
 
   // Cardinal alignment ticks (N/E/S/W)
-  aCtx.strokeStyle = 'rgba(241, 245, 249, 0.72)';
+  aCtx.strokeStyle = 'rgba(248, 250, 252, 0.85)';
   aCtx.lineWidth = 10;
   for (let i = 0; i < 4; i++) {
     const a = (i * Math.PI) / 2;
     aCtx.beginPath();
     aCtx.moveTo(half + Math.cos(a) * S * 0.265, half + Math.sin(a) * S * 0.265);
-    aCtx.lineTo(half + Math.cos(a) * S * 0.33, half + Math.sin(a) * S * 0.33);
+    aCtx.lineTo(half + Math.cos(a) * S * 0.325, half + Math.sin(a) * S * 0.325);
     aCtx.stroke();
   }
 
   // Iconic bold LZ-1 stencil + subtle scorch patina
-  aCtx.fillStyle = 'rgba(241, 245, 249, 0.85)';
+  aCtx.fillStyle = 'rgba(248, 250, 252, 0.90)';
   aCtx.font = '800 176px "Inter", sans-serif';
   aCtx.textAlign = 'center';
   aCtx.textBaseline = 'middle';
   aCtx.fillText('LZ-1', half, half);
 
-  aCtx.fillStyle = 'rgba(234, 179, 8, 0.72)';
+  aCtx.fillStyle = 'rgba(42, 46, 52, 0.78)';
   aCtx.font = '700 38px "JetBrains Mono", monospace';
-  aCtx.fillText('CAPE CANAVERAL  //  COMPLEX 13', half, half + S * 0.385);
+  aCtx.fillText('CAPE CANAVERAL  //  COMPLEX 13', half, half + S * 0.38);
 
   // Subtle translucent scorch glaze over center markings so paint sits inside the real concrete blast zone
-  const glaze = aCtx.createRadialGradient(half, half, 12, half, half, S * 0.26);
-  glaze.addColorStop(0, 'rgba(14, 14, 15, 0.38)');
-  glaze.addColorStop(0.55, 'rgba(18, 17, 16, 0.16)');
-  glaze.addColorStop(1, 'rgba(18, 17, 16, 0.0)');
+  const glaze = aCtx.createRadialGradient(half, half, 12, half, half, S * 0.25);
+  glaze.addColorStop(0, 'rgba(18, 18, 20, 0.32)');
+  glaze.addColorStop(0.55, 'rgba(24, 23, 22, 0.14)');
+  glaze.addColorStop(1, 'rgba(24, 23, 22, 0.0)');
   aCtx.fillStyle = glaze;
   aCtx.fillRect(half - S * 0.3, half - S * 0.3, S * 0.6, S * 0.6);
   aCtx.restore();
@@ -685,6 +704,142 @@ export function getLz1PadPbrTextures(): PbrTextureSet {
     bumpMap: configureTex(bumpC, false),
   };
   return cachedLz1Pad;
+}
+
+/**
+ * High-Resolution (512 x 512) Botanical Alpha-Cutout Textures for Cape Canaveral Flora:
+ * - pineMap: Florida Slash Pine (Pinus elliottii) with gnarly bark trunk, open lower boughs & feathery irregular needle clusters
+ * - scrubMap: Coastal Saw Palmetto & Live Oak scrub thicket hugging the ground with radiating fronds & ragged foliage crest
+ */
+export function getFloridaFoliageTextures(): {
+  pineMap: THREE.CanvasTexture;
+  scrubMap: THREE.CanvasTexture;
+} {
+  if (cachedFloridaFoliage) return cachedFloridaFoliage;
+
+  const S = 512;
+  let seed = 771239;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  // ---------- 1. Florida Slash Pine (Pinus elliottii) ----------
+  const [pineC, pCtx] = makeCanvas(S, S);
+  pCtx.clearRect(0, 0, S, S);
+
+  // Tapered crooked pine trunk & main upper boughs
+  pCtx.lineCap = 'round';
+  const trunkPts: [number, number][] = [];
+  let tx = S * 0.5;
+  for (let i = 0; i <= 14; i++) {
+    const f = i / 14;
+    const ty = S * (0.995 - f * 0.78);
+    tx += (rand() - 0.5) * 9;
+    trunkPts.push([tx, ty]);
+  }
+  for (let i = 0; i < trunkPts.length - 1; i++) {
+    const f = i / (trunkPts.length - 1);
+    const w = 18 * (1 - f * 0.68);
+    pCtx.strokeStyle = i % 2 === 0 ? '#5c4b3c' : '#4a3b2e';
+    pCtx.lineWidth = w;
+    pCtx.beginPath();
+    pCtx.moveTo(trunkPts[i][0], trunkPts[i][1]);
+    pCtx.lineTo(trunkPts[i + 1][0], trunkPts[i + 1][1]);
+    pCtx.stroke();
+  }
+
+  // Irregular upper boughs & layered umbrella pine needle clusters
+  const branchCenters: { x: number; y: number; rx: number; ry: number; shade: number }[] = [
+    { x: S * 0.50, y: S * 0.14, rx: 105, ry: 44, shade: 1.08 },
+    { x: S * 0.34, y: S * 0.24, rx: 112, ry: 42, shade: 0.98 },
+    { x: S * 0.66, y: S * 0.22, rx: 108, ry: 42, shade: 1.02 },
+    { x: S * 0.27, y: S * 0.36, rx: 118, ry: 45, shade: 0.88 },
+    { x: S * 0.73, y: S * 0.35, rx: 114, ry: 46, shade: 0.92 },
+    { x: S * 0.50, y: S * 0.31, rx: 122, ry: 48, shade: 0.94 },
+    { x: S * 0.36, y: S * 0.49, rx: 106, ry: 38, shade: 0.76 },
+    { x: S * 0.64, y: S * 0.47, rx: 102, ry: 38, shade: 0.80 },
+    { x: S * 0.50, y: S * 0.54, rx: 92, ry: 34, shade: 0.72 },
+  ];
+
+  // Draw supporting woody branches out to clusters
+  for (const bc of branchCenters) {
+    pCtx.strokeStyle = '#4a3c30';
+    pCtx.lineWidth = 5.5;
+    pCtx.beginPath();
+    pCtx.moveTo(S * 0.5, bc.y + 28);
+    pCtx.lineTo(bc.x, bc.y + 6);
+    pCtx.stroke();
+  }
+
+  // Paint thousands of radiating fine pine-needle tufts with built-in interior AO & bright sunlit tips
+  for (const bc of branchCenters) {
+    const tuftCount = 145;
+    for (let t = 0; t < tuftCount; t++) {
+      const ang = rand() * Math.PI * 2;
+      const rad = Math.pow(rand(), 0.62);
+      const cx = bc.x + Math.cos(ang) * bc.rx * rad;
+      const cy = bc.y + Math.sin(ang) * bc.ry * rad;
+      // Higher & outer tufts catch more sunlight; lower & inner tufts have deep interior shadow
+      const heightLight = 0.52 + 0.55 * (1 - (cy - bc.y + bc.ry) / (2 * bc.ry + 1));
+      const v = Math.max(0.28, Math.min(1.0, bc.shade * heightLight * (0.78 + rand() * 0.34)));
+      const r = Math.round(168 * v + rand() * 14);
+      const g = Math.round(212 * v + rand() * 16);
+      const b = Math.round(152 * v + rand() * 12);
+      pCtx.strokeStyle = `rgb(${r}, ${g}, ${b})`;
+      pCtx.lineWidth = 1.6 + rand() * 1.9;
+
+      // 6-9 fine radiating pine needles per tuft
+      const sprays = 6 + Math.floor(rand() * 4);
+      for (let s = 0; s < sprays; s++) {
+        const na = (s / sprays) * Math.PI * 2 + (rand() - 0.5) * 0.5;
+        const nl = 7 + rand() * 12;
+        pCtx.beginPath();
+        pCtx.moveTo(cx, cy);
+        pCtx.lineTo(cx + Math.cos(na) * nl, cy + Math.sin(na) * nl * 0.82);
+        pCtx.stroke();
+      }
+    }
+  }
+
+  // ---------- 2. Coastal Saw Palmetto & Live Oak Scrub Thicket ----------
+  const [scrubC, sCtx] = makeCanvas(S, S);
+  sCtx.clearRect(0, 0, S, S);
+  sCtx.lineCap = 'round';
+
+  // Ground-hugging dark interior base mass (zero floating gap at y = 512!)
+  for (let i = 0; i < 420; i++) {
+    const f = rand();
+    const ang = Math.PI + rand() * Math.PI; // upper dome arching from ground
+    const rx = (S * 0.44) * Math.pow(f, 0.55);
+    const ry = (S * 0.62) * Math.pow(f, 0.62);
+    const cx = S * 0.5 + Math.cos(ang) * rx;
+    const cy = S * 0.98 + Math.sin(ang) * ry;
+    const topFactor = Math.max(0, Math.min(1, 1 - cy / S));
+    const v = Math.max(0.24, Math.min(1.0, 0.36 + topFactor * 0.72 + (rand() - 0.5) * 0.24));
+    const r = Math.round(176 * v + rand() * 12);
+    const g = Math.round(216 * v + rand() * 16);
+    const b = Math.round(154 * v + rand() * 10);
+
+    // Radiating feathery saw-palmetto fan fronds & scrub leaf clusters
+    sCtx.strokeStyle = `rgb(${r}, ${g}, ${b})`;
+    sCtx.lineWidth = 2.2 + rand() * 2.4;
+    const blades = 5 + Math.floor(rand() * 5);
+    const baseA = Math.atan2(cy - S * 0.98, cx - S * 0.5);
+    for (let k = 0; k < blades; k++) {
+      const ba = baseA + (k / Math.max(1, blades - 1) - 0.5) * 1.45 + (rand() - 0.5) * 0.25;
+      const bl = 12 + rand() * 22;
+      sCtx.beginPath();
+      sCtx.moveTo(cx, cy);
+      sCtx.lineTo(cx + Math.cos(ba) * bl, cy + Math.sin(ba) * bl);
+      sCtx.stroke();
+    }
+  }
+
+  const pineMap = configureTex(pineC, true);
+  const scrubMap = configureTex(scrubC, true);
+  cachedFloridaFoliage = { pineMap, scrubMap };
+  return cachedFloridaFoliage;
 }
 
 /**

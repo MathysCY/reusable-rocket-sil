@@ -85,6 +85,7 @@ import { MissionStudioModal, StudioTab } from './components/MissionStudioModal';
 import { SettingsModal } from './components/SettingsModal';
 import { InstallModal } from './components/InstallModal';
 import { RocketAudioEngine } from './utils/audioEngine';
+import { sampleFramesAtTime } from './utils/frameInterpolation';
 import {
   CanvasVideoRecorder,
   captureCanvasPng,
@@ -170,6 +171,9 @@ export const App: React.FC = () => {
   const smoothFrameRef = useRef<TelemetryFrame | null>(null);
   const liveHistoryRef = useRef<TelemetryFrame[]>([]);
   const lastLiveHudFlushRef = useRef(0);
+  const activeFlightIdRef = useRef<number>(-1);
+  const lastClockSentMsRef = useRef<number>(0);
+  const pendingOutcomeRef = useRef<{ outcome: FlightOutcome; endTime: number } | null>(null);
   const playbackRef = useRef<PlaybackEngineState>({
     isReplay: false,
     isPlaying: false,
@@ -204,6 +208,7 @@ export const App: React.FC = () => {
   const [vehicle, setVehicle] = useState<VehicleMeta>(DEFAULT_VEHICLE);
   const [targetPad, setTargetPad] = useState<Vec3Tuple>([0, 0, 0]);
   const [history, setHistory] = useState<TelemetryFrame[]>([]);
+  const [liveIdx, setLiveIdx] = useState(0);
   const [replayFrames, setReplayFrames] = useState<TelemetryFrame[]>([]);
   const [replayIdx, setReplayIdx] = useState(0);
   const [outcome, setOutcome] = useState<FlightOutcome | null>(null);
@@ -277,6 +282,20 @@ export const App: React.FC = () => {
     const id = eventCounterRef.current++;
     setEventLog((prev) => [{ id, timeLabel: nowClock(), simTime, level, text }, ...prev].slice(0, 18));
   }, []);
+
+  const commitOutcome = useCallback(
+    (out: FlightOutcome, simTime?: number) => {
+      setOutcome(out);
+      pushEvent(
+        out.success
+          ? `PASS — Posé à ${out.pos_error_m.toFixed(2)} m (Vz=${out.vz_touchdown_m_s.toFixed(2)} m/s)`
+          : `FAIL (${out.failure_reason}) — err=${out.pos_error_m.toFixed(2)} m`,
+        out.success ? 'ok' : 'danger',
+        simTime
+      );
+    },
+    [pushEvent]
+  );
 
   const handleFpsSample = useCallback((fps: number, ms: number) => {
     setFpsStats({ fps, ms });
@@ -369,6 +388,8 @@ export const App: React.FC = () => {
   const loadFlightBundle = useCallback(
     (bundle: FlightBundle, label: string, startPausedAtShowcase = false) => {
       if (!bundle.frames || bundle.frames.length === 0) return;
+      activeFlightIdRef.current = -1;
+      pendingOutcomeRef.current = null;
       setVehicle(bundle.vehicle);
       setTargetPad(bundle.target_pad || [0, 0, 0]);
       if (bundle.vehicle.name === 'vtvl_hopper') {
@@ -487,6 +508,9 @@ export const App: React.FC = () => {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'init_ack') {
+          activeFlightIdRef.current = typeof msg.flight_id === 'number' ? msg.flight_id : -1;
+          pendingOutcomeRef.current = null;
+          lastClockSentMsRef.current = 0;
           setVehicle(msg.vehicle);
           setTargetPad(msg.target_pad);
           liveHistoryRef.current = [];
@@ -499,15 +523,24 @@ export const App: React.FC = () => {
           playbackRef.current.liveEnded = false;
           smoothFrameRef.current = null;
           setHistory([]);
+          setLiveIdx(0);
           setOutcome(null);
           setIsReplay(false);
           setIsPlaying(true);
           setErrorBanner(null);
+          // Immediately activate ws_bridge render-clock backpressure from t = 0
+          if (activeFlightIdRef.current >= 0 && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'client_clock', flight_id: activeFlightIdRef.current, t: 0 }));
+          }
           pushEvent(
             `Vol SIL démarré (${msg.vehicle.name} · ${msg.vehicle.initial_propellant_kg.toFixed(0)} kg · ${msg.guidance})`,
             'info'
           );
         } else if (msg.type === 'frame') {
+          // Strict session guard: drop any stale frame from a previous/aborted run!
+          if (typeof msg.flight_id === 'number' && msg.flight_id !== activeFlightIdRef.current) {
+            return;
+          }
           const fr: TelemetryFrame = msg.frame;
           const now = performance.now();
           const pb = playbackRef.current;
@@ -526,22 +559,44 @@ export const App: React.FC = () => {
             pb.liveEnded = true;
             const recorded = [...liveHistoryRef.current];
             if (recorded.length > 0) {
-              setReplayFrames(recorded);
-              setIsReplay(true);
-              setReplayPosition(recorded, recorded.length - 1, false);
+              const firstT = recorded[0].t;
+              const lastT = recorded[recorded.length - 1].t;
+              const curT = pb.liveClockStarted
+                ? Math.min(lastT, Math.max(firstT, pb.liveRenderTime))
+                : firstT;
+              const alreadyAtEnd = curT >= lastT - 0.04;
+              const wasPlaying = pb.isPlaying;
+
+              if (alreadyAtEnd) {
+                setReplayFrames(recorded);
+                setIsReplay(true);
+                setReplayPosition(recorded, recorded.length - 1, false);
+                pendingOutcomeRef.current = null;
+                if (msg.outcome) {
+                  commitOutcome(msg.outcome, fr.t);
+                }
+              } else {
+                // Seamless mid-air handover to Replay at the EXACT current 3D render time — ZERO teleport!
+                const sampled = sampleFramesAtTime(recorded, curT);
+                pb.isReplay = true;
+                pb.replayFrames = recorded;
+                pb.replayTime = curT;
+                pb.isPlaying = wasPlaying;
+                smoothFrameRef.current = sampled.frame;
+                setReplayFrames(recorded);
+                setIsReplay(true);
+                setReplayIdx(sampled.index);
+                setIsPlaying(wasPlaying);
+                pendingOutcomeRef.current = msg.outcome
+                  ? { outcome: msg.outcome, endTime: fr.t }
+                  : null;
+              }
             } else {
               pb.isPlaying = false;
               setIsPlaying(false);
-            }
-            if (msg.outcome) {
-              setOutcome(msg.outcome);
-              pushEvent(
-                msg.outcome.success
-                  ? `PASS — Posé à ${msg.outcome.pos_error_m.toFixed(2)} m (Vz=${msg.outcome.vz_touchdown_m_s.toFixed(2)} m/s)`
-                  : `FAIL (${msg.outcome.failure_reason}) — err=${msg.outcome.pos_error_m.toFixed(2)} m`,
-                msg.outcome.success ? 'ok' : 'danger',
-                fr.t
-              );
+              if (msg.outcome) {
+                commitOutcome(msg.outcome, fr.t);
+              }
             }
           }
         } else if (msg.type === 'event') {
@@ -640,15 +695,44 @@ export const App: React.FC = () => {
       closedByCleanup = true;
       ws.close();
     };
-  }, [prefs.sil.wsUrl, wsAttempt, pushEvent, loadFlightBundle, setReplayPosition]);
+  }, [prefs.sil.wsUrl, wsAttempt, pushEvent, commitOutcome, loadFlightBundle, setReplayPosition]);
 
   useEffect(() => {
     playbackRef.current.speed = speed;
   }, [speed]);
 
-  const handleReplayUiSync = useCallback((index: number, finished: boolean) => {
-    setReplayIdx(index);
-    if (finished) setIsPlaying(false);
+  const handleReplayUiSync = useCallback(
+    (index: number, finished: boolean) => {
+      setReplayIdx(index);
+      if (finished) {
+        setIsPlaying(false);
+        if (pendingOutcomeRef.current) {
+          const pending = pendingOutcomeRef.current;
+          pendingOutcomeRef.current = null;
+          commitOutcome(pending.outcome, pending.endTime);
+        }
+      }
+    },
+    [commitOutcome]
+  );
+
+  const handleLiveUiSync = useCallback((index: number, renderTime: number) => {
+    setLiveIdx(index);
+    const now = performance.now();
+    if (
+      wsRef.current?.readyState === WebSocket.OPEN &&
+      activeFlightIdRef.current >= 0 &&
+      now - lastClockSentMsRef.current >= 90
+    ) {
+      lastClockSentMsRef.current = now;
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'client_clock',
+          flight_id: activeFlightIdRef.current,
+          t: renderTime,
+        })
+      );
+    }
   }, []);
 
   const sendWs = useCallback((payload: object) => {
@@ -677,6 +761,8 @@ export const App: React.FC = () => {
       }
       setShowMcBundle(false);
       setIsReplay(false);
+      activeFlightIdRef.current = -1;
+      pendingOutcomeRef.current = null;
       sendWs({
         type: 'start',
         ...missionToWsPayload(m, speed),
@@ -693,7 +779,13 @@ export const App: React.FC = () => {
     (idx: number) => {
       if (isReplay) {
         setReplayPosition(replayFrames, idx, false);
+        if (pendingOutcomeRef.current && idx >= replayFrames.length - 2) {
+          const pending = pendingOutcomeRef.current;
+          pendingOutcomeRef.current = null;
+          commitOutcome(pending.outcome, pending.endTime);
+        }
       } else if (liveHistoryRef.current.length > 0) {
+        activeFlightIdRef.current = -1;
         sendWs({ type: 'pause' });
         const recorded = [...liveHistoryRef.current];
         setReplayFrames(recorded);
@@ -701,7 +793,7 @@ export const App: React.FC = () => {
         setReplayPosition(recorded, idx, false);
       }
     },
-    [isReplay, replayFrames, setReplayPosition, sendWs]
+    [isReplay, replayFrames, setReplayPosition, commitOutcome, sendWs]
   );
 
   const handleSelectMissionFromWebcast = useCallback(
@@ -1060,7 +1152,7 @@ export const App: React.FC = () => {
   const fullFrames = isReplay ? replayFrames : history;
   const activeIdx = isReplay
     ? Math.max(0, Math.min(Math.max(0, replayFrames.length - 1), replayIdx))
-    : Math.max(0, history.length - 1);
+    : Math.max(0, Math.min(Math.max(0, history.length - 1), liveIdx));
   const currentFrame = fullFrames.length > 0 ? fullFrames[activeIdx] : null;
   const markers = useMemo(() => extractTimelineMarkers(fullFrames), [fullFrames]);
 
@@ -2072,6 +2164,7 @@ export const App: React.FC = () => {
               playbackRef={playbackRef}
               audioRef={audioRef}
               onReplayUiSync={handleReplayUiSync}
+              onLiveUiSync={handleLiveUiSync}
               compareTrail={compareTrail}
               vehicle={vehicle}
               targetPad={targetPad}

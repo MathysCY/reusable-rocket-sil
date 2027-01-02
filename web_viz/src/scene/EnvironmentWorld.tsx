@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Environment, Grid, Lightformer, Line, Text } from '@react-three/drei';
 import * as THREE from 'three';
@@ -7,6 +7,7 @@ import { enuToThree, enuToThreeInto } from '../coords';
 import {
   getAsdsDeckPbrTextures,
   getConcreteApronPbrTextures,
+  getFloridaFoliageTextures,
   getLz1PadPbrTextures,
 } from './pbrTextures';
 
@@ -187,14 +188,14 @@ const OCEAN_FRAG = /* glsl */ `
 `;
 
 /**
- * Real 4-Scale Concentric Satellite Curved-Earth Cape Canaveral & Florida Space Coast Shader
+ * Real 5-Scale Ultra-HD 4K (4096x4096) Concentric Satellite Curved-Earth Cape Canaveral & Florida Shader
  * (Centered on SpaceX LZ-1, LC-13, 28.48573°N 80.54298°W — ZERO Horizon Blur / ZERO Fog Wall!):
- * - Layer 1: 3.6 km x 3.6 km   (1.76 m/px)  LZ-1, LZ-2, LC-14, Atlantic beach
- * - Layer 2: 28 km x 28 km     (13.7 m/px)  Cape Canaveral peninsula, Skid Strip, Port Canaveral, Banana River
- * - Layer 3: 220 km x 220 km   (107 m/px)   Florida Space Coast (Daytona -> Melbourne -> Orlando)
- * - Layer 4: 1,450 km x 1,450 km (708 m/px) All of Florida, Bahamas, Cuba, Georgia & deep Atlantic Ocean!
- * - Rendered on a true spherical WGS-84 curved Earth disc (R = 6,371 km, radius 1,150 km) so the horizon
- *   is 100% razor-sharp and physically curved at EVERY altitude from 0 m to 80 km — just like real life!
+ * - Layer 0 (Ultra):   1.05 km x 1.05 km    (0.26 m/px!)  LZ-1 concrete apron, blast markings, LZ-2, service yard, individual trees & surf
+ * - Layer 1 (Detail):  4.20 km x 4.20 km    (1.03 m/px)   LC-13/14, Atlantic dunes, coastal roads & scrub forest
+ * - Layer 2 (Mid):     32 km x 32 km        (7.81 m/px)   Cape Canaveral peninsula, Skid Strip, Port Canaveral, Banana River
+ * - Layer 3 (Orbital): 240 km x 240 km      (58.6 m/px)   Florida Space Coast (Daytona -> Melbourne -> Orlando)
+ * - Layer 4 (Florida): 1,500 km x 1,500 km  (366 m/px)    All of Florida, Bahamas, Cuba, Georgia & deep Atlantic Ocean!
+ * - Real-time 4-tap satellite-derived 3D micro-relief normal mapping + sub-decimeter procedural soil/gravel grain + 3-octave animated ocean/lagoon waves!
  */
 const CAPE_CANAVERAL_VERT = /* glsl */ `
   varying vec3 vWorldPos;
@@ -219,6 +220,7 @@ const CAPE_CANAVERAL_FRAG = /* glsl */ `
   uniform float uAmbientLight;
   uniform vec3 uSatTint;
   uniform float uSatLoaded;
+  uniform sampler2D uSatUltra;
   uniform sampler2D uSatDetail;
   uniform sampler2D uSatMid;
   uniform sampler2D uSatOrbital;
@@ -244,6 +246,17 @@ const CAPE_CANAVERAL_FRAG = /* glsl */ `
     );
   }
 
+  float fbm3(vec2 p) {
+    return noise(p) * 0.54 + noise(p * 2.13 + vec2(17.3, 9.1)) * 0.30 + noise(p * 4.71 - vec2(5.7, 23.4)) * 0.16;
+  }
+
+  // Approximate local surface micro-elevation from satellite color (canopy crowns, berms, concrete seams, dunes)
+  float satHeight(vec3 c) {
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    float veg = clamp((c.g - max(c.r, c.b)) * 4.8, 0.0, 1.0) * (1.0 - smoothstep(0.26, 0.52, l));
+    return l * 0.46 + veg * 0.72;
+  }
+
   void main() {
     vec2 p = vWorldPos.xz;
     vec3 toCam = cameraPosition - vWorldPos;
@@ -257,25 +270,29 @@ const CAPE_CANAVERAL_FRAG = /* glsl */ `
     vec2 rel = p - uPadCenter;
     float boxDist = max(abs(rel.x), abs(rel.y));
 
-    // Exact metric UV projection onto all 4 concentric real satellite textures
-    vec2 uvDetail  = vec2(0.5 + rel.x / 3600.0,    0.5 - rel.y / 3600.0);
-    vec2 uvMid     = vec2(0.5 + rel.x / 28000.0,   0.5 - rel.y / 28000.0);
-    vec2 uvOrbital = vec2(0.5 + rel.x / 220000.0,  0.5 - rel.y / 220000.0);
-    vec2 uvFlorida = vec2(0.5 + rel.x / 1450000.0, 0.5 - rel.y / 1450000.0);
+    // Exact metric UV projection onto all 5 concentric 4K real satellite textures
+    vec2 uvUltra   = clamp(vec2(0.5 + rel.x / 1050.0,    0.5 - rel.y / 1050.0),    vec2(0.0015), vec2(0.9985));
+    vec2 uvDetail  = clamp(vec2(0.5 + rel.x / 4200.0,    0.5 - rel.y / 4200.0),    vec2(0.0015), vec2(0.9985));
+    vec2 uvMid     = clamp(vec2(0.5 + rel.x / 32000.0,   0.5 - rel.y / 32000.0),   vec2(0.0015), vec2(0.9985));
+    vec2 uvOrbital = clamp(vec2(0.5 + rel.x / 240000.0,  0.5 - rel.y / 240000.0),  vec2(0.0015), vec2(0.9985));
+    vec2 uvFlorida = clamp(vec2(0.5 + rel.x / 1500000.0, 0.5 - rel.y / 1500000.0), vec2(0.0015), vec2(0.9985));
 
-    vec3 sDetail  = texture2D(uSatDetail,  clamp(uvDetail,  vec2(0.002), vec2(0.998))).rgb;
-    vec3 sMid     = texture2D(uSatMid,     clamp(uvMid,     vec2(0.002), vec2(0.998))).rgb;
-    vec3 sOrbital = texture2D(uSatOrbital, clamp(uvOrbital, vec2(0.002), vec2(0.998))).rgb;
-    vec3 sFlorida = texture2D(uSatFlorida, clamp(uvFlorida, vec2(0.002), vec2(0.998))).rgb;
+    // Negative LOD bias (-0.55) paired with 16x anisotropy keeps oblique & high-altitude views razor-sharp
+    vec3 sUltra   = texture2D(uSatUltra,   uvUltra,   -0.55).rgb;
+    vec3 sDetail  = texture2D(uSatDetail,  uvDetail,  -0.55).rgb;
+    vec3 sMid     = texture2D(uSatMid,     uvMid,     -0.55).rgb;
+    vec3 sOrbital = texture2D(uSatOrbital, uvOrbital, -0.55).rgb;
+    vec3 sFlorida = texture2D(uSatFlorida, uvFlorida, -0.55).rgb;
 
-    // Seamless 4-layer concentric blend: 1.76 m/px -> 13.7 m/px -> 107 m/px -> 708 m/px (Florida + Bahamas!)
-    float wMid = smoothstep(1320.0, 1740.0, boxDist);
-    float wOrb = smoothstep(10400.0, 13600.0, boxDist);
-    float wFla = smoothstep(86000.0, 108000.0, boxDist);
-    vec3 satSrgb = mix(mix(mix(sDetail, sMid, wMid), sOrbital, wOrb), sFlorida, wFla);
+    // Seamless 5-layer concentric blend: 26 cm/px -> 1.03 m/px -> 7.8 m/px -> 58.6 m/px -> 366 m/px
+    float wDet = smoothstep(390.0,   505.0,   boxDist);
+    float wMid = smoothstep(1580.0,  2020.0,  boxDist);
+    float wOrb = smoothstep(12000.0, 15400.0, boxDist);
+    float wFla = smoothstep(90000.0, 115000.0, boxDist);
+    vec3 satSrgb = mix(mix(mix(mix(sUltra, sDetail, wDet), sMid, wMid), sOrbital, wOrb), sFlorida, wFla);
 
-    // Beyond the 1,450 km Florida satellite box (725 km radius), smoothly extend into deep Atlantic / continental US
-    float outMask = smoothstep(660000.0, 720000.0, boxDist);
+    // Beyond the 1,500 km Florida satellite box (750 km radius), smoothly extend into deep Atlantic / continental US
+    float outMask = smoothstep(680000.0, 740000.0, boxDist);
     float isNorthWestLand = smoothstep(80000.0, 260000.0, -rel.y) * smoothstep(-40000.0, 180000.0, -rel.x);
     vec3 farFallbackSrgb = mix(vec3(0.032, 0.088, 0.138), vec3(0.095, 0.145, 0.082), isNorthWestLand);
     satSrgb = mix(satSrgb, farFallbackSrgb, outMask);
@@ -284,29 +301,91 @@ const CAPE_CANAVERAL_FRAG = /* glsl */ `
     // Decode sRGB satellite orthophoto into physically linear space
     vec3 satLin = pow(max(satSrgb, vec3(0.0)), vec3(2.15));
 
-    // Subtle sub-meter surface grain ONLY up close (< 450 m) so terrain stays crisp right beside LZ-1
-    float nearFade = 1.0 - smoothstep(120.0, 650.0, horizDist);
-    float micro = noise(p * 0.14) * 0.6 + noise(p * 0.42) * 0.4;
-    satLin *= (1.0 + (micro - 0.5) * 0.16 * nearFade);
-
-    // Detect real water pixels (Atlantic Ocean, Banana River, Indian River, Gulf) for subtle live solar shimmer
+    // Empirically calibrated water detector: catches BOTH deep-blue Atlantic AND emerald-teal coastal surf/lagoons,
+    // while strictly zeroing out Florida pine/palmetto foliage (where R >= B) and bright sand/concrete!
     float lumS = dot(satSrgb, vec3(0.299, 0.587, 0.114));
-    float blueDom = (satSrgb.b - max(satSrgb.r * 1.12, satSrgb.g * 0.88));
-    float waterDetect = smoothstep(0.015, 0.075, blueDom) * (1.0 - smoothstep(0.32, 0.46, lumS));
+    float waterDom = (satSrgb.b - satSrgb.r * 1.32) * smoothstep(0.0, 0.06, satSrgb.b - satSrgb.r);
+    float waterDetect = smoothstep(0.018, 0.085, waterDom) * (1.0 - smoothstep(0.42, 0.62, lumS));
 
-    vec3 col = satLin * uSatTint;
+    // Close-range sub-decimeter procedural gravel/soil/sand grain (< 750 m, land only)
+    float nearFade = (1.0 - smoothstep(90.0, 750.0, horizDist)) * (1.0 - waterDetect);
+    float mGrain = 0.5;
+    vec2 microGrad = vec2(0.0);
+    if (nearFade > 0.01) {
+      float epsM = 0.24;
+      float g0 = fbm3(p * 0.28);
+      float gx = fbm3((p + vec2(epsM, 0.0)) * 0.28);
+      float gz = fbm3((p + vec2(0.0, epsM)) * 0.28);
+      float fine = noise(p * 2.4) * 0.5 + noise(p * 6.8) * 0.5;
+      mGrain = mix(g0, fine, 0.42);
+      satLin *= (1.0 + (mGrain - 0.5) * 0.22 * nearFade);
+      microGrad = vec2(g0 - gx, g0 - gz) * (1.85 * nearFade);
+    }
 
+    // Real-time 4-tap satellite-derived 3D micro-relief normal mapping (canopies, dunes, roads, berms)
+    vec3 N_land = Ne;
+    float reliefFade = (1.0 - smoothstep(4200.0, 16500.0, horizDist)) * (1.0 - waterDetect) * uSatLoaded;
+    if (reliefFade > 0.01 && boxDist < 14800.0) {
+      float du = 1.25 / 4096.0;
+      float hx0, hx1, hz0, hz1;
+      float bumpK = 2.6;
+      if (boxDist < 485.0) {
+        hx0 = satHeight(texture2D(uSatUltra, uvUltra - vec2(du, 0.0), -0.3).rgb);
+        hx1 = satHeight(texture2D(uSatUltra, uvUltra + vec2(du, 0.0), -0.3).rgb);
+        hz0 = satHeight(texture2D(uSatUltra, uvUltra - vec2(0.0, du), -0.3).rgb);
+        hz1 = satHeight(texture2D(uSatUltra, uvUltra + vec2(0.0, du), -0.3).rgb);
+        bumpK = 3.1;
+      } else if (boxDist < 1960.0) {
+        hx0 = satHeight(texture2D(uSatDetail, uvDetail - vec2(du, 0.0), -0.3).rgb);
+        hx1 = satHeight(texture2D(uSatDetail, uvDetail + vec2(du, 0.0), -0.3).rgb);
+        hz0 = satHeight(texture2D(uSatDetail, uvDetail - vec2(0.0, du), -0.3).rgb);
+        hz1 = satHeight(texture2D(uSatDetail, uvDetail + vec2(0.0, du), -0.3).rgb);
+        bumpK = 2.7;
+      } else {
+        hx0 = satHeight(texture2D(uSatMid, uvMid - vec2(du, 0.0), -0.3).rgb);
+        hx1 = satHeight(texture2D(uSatMid, uvMid + vec2(du, 0.0), -0.3).rgb);
+        hz0 = satHeight(texture2D(uSatMid, uvMid - vec2(0.0, du), -0.3).rgb);
+        hz1 = satHeight(texture2D(uSatMid, uvMid + vec2(0.0, du), -0.3).rgb);
+        bumpK = 1.9;
+      }
+      // +u = +X (East), +v = -Z (North) -> world-space normal perturbation matches Three.js sun direction!
+      vec2 satGrad = vec2(hx0 - hx1, hz1 - hz0) * (bumpK * reliefFade);
+      N_land = normalize(Ne + vec3(satGrad.x + microGrad.x, 0.0, satGrad.y + microGrad.y));
+    } else if (nearFade > 0.01) {
+      N_land = normalize(Ne + vec3(microGrad.x, 0.0, microGrad.y));
+    }
+
+    // Physically calibrated directional relief shading (1.0 on flat ground, sunlit crests & shaded lee slopes)
+    float ndotlFlat = max(dot(Ne, L), 0.18);
+    float ndotlRel = max(dot(N_land, L), 0.06);
+    float reliefShade = mix(1.0, clamp(ndotlRel / ndotlFlat, 0.64, 1.34), max(reliefFade, nearFade) * 0.78);
+
+    vec3 col = satLin * uSatTint * reliefShade;
+
+    // Subtle sunlit dry-sand & concrete micro-sparkle up close (< 650 m)
+    if (nearFade > 0.02) {
+      float dryMask = smoothstep(0.32, 0.62, lumS) * (1.0 - waterDetect);
+      vec3 hLandRaw = L + V;
+      vec3 hLand = length(hLandRaw) > 1e-5 ? normalize(hLandRaw) : vec3(0.0, 1.0, 0.0);
+      float sandSpec = pow(max(clamp(dot(N_land, hLand), 0.0, 1.0), 0.0001), 26.0) * 0.075 * uSunGlow;
+      col += uSunColor * sandSpec * dryMask * nearFade;
+    }
+
+    // Enhanced 3-octave animated ocean & lagoon wave shading (Atlantic Ocean, Banana & Indian Rivers)
     if (waterDetect > 0.02) {
-      float detailFade = 1.0 - smoothstep(2500.0, 32000.0, horizDist);
-      float epsW = 1.2;
-      float w0 = noise(p * 0.08 + vec2(uTime * 0.30, uTime * 0.18));
-      float wx = noise((p + vec2(epsW, 0.0)) * 0.08 + vec2(uTime * 0.30, uTime * 0.18));
-      float wz = noise((p + vec2(0.0, epsW)) * 0.08 + vec2(uTime * 0.30, uTime * 0.18));
-      vec3 nW = normalize(Ne + vec3((w0 - wx) * 0.42 * detailFade, 0.0, (w0 - wz) * 0.42 * detailFade));
+      float detailFade = 1.0 - smoothstep(2800.0, 46000.0, horizDist);
+      float epsW = 0.85;
+      vec2 t1 = vec2(uTime * 0.34, uTime * 0.20);
+      vec2 t2 = vec2(-uTime * 0.52, uTime * 0.36);
+      float w0 = noise(p * 0.065 + t1) * 0.54 + noise(p * 0.19 + t2) * 0.30 + noise(p * 0.52 - t1 * 1.4) * 0.16;
+      float wx = noise((p + vec2(epsW, 0.0)) * 0.065 + t1) * 0.54 + noise((p + vec2(epsW, 0.0)) * 0.19 + t2) * 0.30 + noise((p + vec2(epsW, 0.0)) * 0.52 - t1 * 1.4) * 0.16;
+      float wz = noise((p + vec2(0.0, epsW)) * 0.065 + t1) * 0.54 + noise((p + vec2(0.0, epsW)) * 0.19 + t2) * 0.30 + noise((p + vec2(0.0, epsW)) * 0.52 - t1 * 1.4) * 0.16;
+      vec3 nW = normalize(Ne + vec3((w0 - wx) * 0.65 * detailFade, 0.0, (w0 - wz) * 0.65 * detailFade));
       vec3 hRaw = L + V;
       vec3 H = length(hRaw) > 1e-5 ? normalize(hRaw) : vec3(0.0, 1.0, 0.0);
-      float specW = pow(max(clamp(dot(nW, H), 0.0, 1.0), 0.0001), 95.0) * 0.65 * uSunGlow;
-      float fres = pow(max(1.0 - clamp(dot(nW, V), 0.0, 1.0), 0.0001), 4.5) * 0.12;
+      float ndothW = clamp(dot(nW, H), 0.0, 1.0);
+      float specW = (pow(max(ndothW, 0.0001), 140.0) * 0.88 + pow(max(ndothW, 0.0001), 24.0) * 0.15) * uSunGlow;
+      float fres = pow(max(1.0 - clamp(dot(nW, V), 0.0, 1.0), 0.0001), 4.2) * 0.18;
       col += (uSunColor * specW + uWaterShallow * fres) * waterDetect;
     }
 
@@ -318,12 +397,12 @@ const CAPE_CANAVERAL_FRAG = /* glsl */ `
     vec3 limbTint = mix(uHorizonColor, vec3(0.16, 0.38, 0.72), clamp(uStratosphere * 0.55, 0.0, 1.0));
     col = mix(col, clamp(limbTint, vec3(0.0), vec3(0.88)), grazing * 0.18);
 
-    // Real-time rocket exhaust orange illumination across LZ-1 terrain & surrounding concrete apron
+    // Real-time rocket exhaust orange illumination across LZ-1 terrain, surrounding apron & coastal water
     if (uPlumeIntensity > 0.02) {
       vec3 toPlume = uPlumePos - vWorldPos;
       float pDist = max(length(toPlume), 1.0);
-      float pAtten = uPlumeIntensity / (1.0 + pDist * pDist * 0.00022);
-      col += vec3(1.75, 0.74, 0.22) * 0.45 * pAtten;
+      float pAtten = uPlumeIntensity / (1.0 + pDist * pDist * 0.00020);
+      col += vec3(1.75, 0.74, 0.22) * (0.48 + 0.25 * waterDetect) * pAtten;
     }
 
     gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(4.0)), 1.0);
@@ -543,30 +622,33 @@ const McTouchdownPins: React.FC<{ mcData: MonteCarloData }> = React.memo(({ mcDa
 });
 
 interface CapeSatelliteTextures {
+  ultra: THREE.Texture;
   detail: THREE.Texture;
   mid: THREE.Texture;
   orbital: THREE.Texture;
   florida: THREE.Texture;
+  detailReady: boolean;
   loadedCount: number;
 }
 
 let cachedCapeSat: CapeSatelliteTextures | null = null;
 let fallbackSatTex: THREE.DataTexture | null = null;
 let cachedCurvedEarthGeo: THREE.BufferGeometry | null = null;
+const capeSatListeners = new Set<() => void>();
 
 /**
- * Builds a true spherical WGS-84 curved Earth disc (R = 6,371 km, radius = 1,150 km):
+ * Builds a high-density spherical WGS-84 curved Earth disc (R = 6,371 km, radius = 1,150 km):
  * - Strictly flat inside r <= 600 m so LZ-1 concrete pad, lightning towers & ASDS barge sit 100% flush!
- * - Smoothly drops by sqrt(R^2 - d^2) - R outward so the planet curves naturally over the real
- *   geometric horizon at EVERY altitude from 0 m to 85 km — ZERO fog wall, ZERO square edges!
+ * - High-density 160x192 mesh smoothly drops by sqrt(R^2 - d^2) - R outward so the planet curves naturally
+ *   over the real geometric horizon at EVERY altitude from 0 m to 85 km — ZERO fog wall, ZERO polygon facets!
  */
 function getCurvedEarthGeometry(): THREE.BufferGeometry {
   if (cachedCurvedEarthGeo) return cachedCurvedEarthGeo;
   const R_E = 6371000.0;
   const maxR = 1150000.0;
   const flatR = 600.0;
-  const rings = 96;
-  const segs = 128;
+  const rings = 160;
+  const segs = 192;
 
   const vertCount = (rings + 1) * (segs + 1);
   const pos = new Float32Array(vertCount * 3);
@@ -575,7 +657,7 @@ function getCurvedEarthGeometry(): THREE.BufferGeometry {
 
   for (let ri = 0; ri <= rings; ri++) {
     const t = ri / rings;
-    const r = ri === 0 ? 0 : maxR * Math.pow(t, 2.8);
+    const r = ri === 0 ? 0 : maxR * Math.pow(t, 2.9);
     const dCurve = Math.max(0, r - flatR);
     const yDrop = dCurve > 0 ? Math.sqrt(Math.max(0, R_E * R_E - dCurve * dCurve)) - R_E : 0;
     const ny = dCurve > 0 ? Math.sqrt(Math.max(0, 1 - (dCurve * dCurve) / (R_E * R_E))) : 1.0;
@@ -622,20 +704,19 @@ function getFallbackSatTexture(): THREE.DataTexture {
   return fallbackSatTex;
 }
 
-function getCapeSatelliteTextures(maxAniso: number, onReady?: () => void): CapeSatelliteTextures {
-  if (cachedCapeSat) {
-    if (cachedCapeSat.loadedCount >= 4 && onReady) onReady();
-    return cachedCapeSat;
-  }
+function getCapeSatelliteTextures(maxAniso: number): CapeSatelliteTextures {
+  if (cachedCapeSat) return cachedCapeSat;
   const loader = new THREE.TextureLoader();
   const state: CapeSatelliteTextures = {
+    ultra: getFallbackSatTexture(),
     detail: getFallbackSatTexture(),
     mid: getFallbackSatTexture(),
     orbital: getFallbackSatTexture(),
     florida: getFallbackSatTexture(),
+    detailReady: false,
     loadedCount: 0,
   };
-  const configure = (tex: THREE.Texture) => {
+  const configure = (isDetail = false) => (tex: THREE.Texture) => {
     tex.wrapS = THREE.ClampToEdgeWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.generateMipmaps = true;
@@ -643,16 +724,355 @@ function getCapeSatelliteTextures(maxAniso: number, onReady?: () => void): CapeS
     tex.magFilter = THREE.LinearFilter;
     tex.anisotropy = Math.min(16, Math.max(1, maxAniso));
     tex.needsUpdate = true;
+    if (isDetail) state.detailReady = true;
     state.loadedCount++;
-    if (state.loadedCount >= 4 && onReady) onReady();
+    capeSatListeners.forEach((cb) => cb());
   };
-  state.detail = loader.load('/maps/cape_lz1_detail.jpg', configure);
-  state.mid = loader.load('/maps/cape_mid.jpg', configure);
-  state.orbital = loader.load('/maps/cape_orbital.jpg', configure);
-  state.florida = loader.load('/maps/cape_florida.jpg', configure);
+  state.ultra = loader.load('/maps/cape_lz1_ultra.jpg', configure(false));
+  state.detail = loader.load('/maps/cape_lz1_detail.jpg', configure(true));
+  state.mid = loader.load('/maps/cape_mid.jpg', configure(false));
+  state.orbital = loader.load('/maps/cape_orbital.jpg', configure(false));
+  state.florida = loader.load('/maps/cape_florida.jpg', configure(false));
   cachedCapeSat = state;
   return state;
 }
+
+interface ForestPlacements {
+  scrubCount: number;
+  pineCount: number;
+  scrubMatrices: Float32Array;
+  scrubColors: Float32Array;
+  pineMatrices: Float32Array;
+  pineColors: Float32Array;
+}
+
+const cachedForestByQuality: Partial<Record<QualityPreset, ForestPlacements>> = {};
+
+/**
+ * Builds a multi-plane crossed 3D botanical foliage mesh (3 vertical star planes at 0°/60°/120°
+ * + 2 angled canopy crown planes for aerial views) with smooth upward-biased hemispherical normals
+ * so lighting looks volumetric and natural from BOTH ground level (Pont) and overhead (Suivi/Bord)!
+ */
+function buildBotanicalFoliageGeo(isPine: boolean): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  let vOff = 0;
+
+  const pushQuad = (
+    p0: [number, number, number],
+    p1: [number, number, number],
+    p2: [number, number, number],
+    p3: [number, number, number],
+    u0: number,
+    v0: number,
+    u1: number,
+    v1: number
+  ) => {
+    const pts = [p0, p1, p2, p3];
+    for (const [x, y, z] of pts) {
+      positions.push(x, y, z);
+      // Upward-biased hemispherical vertex normal prevents dark hard X-card seams!
+      const len = Math.hypot(x * 0.45, 0.85, z * 0.45) || 1;
+      normals.push((x * 0.45) / len, 0.85 / len, (z * 0.45) / len);
+    }
+    uvs.push(u0, v0, u1, v0, u1, v1, u0, v1);
+    indices.push(vOff, vOff + 1, vOff + 2, vOff, vOff + 2, vOff + 3);
+    vOff += 4;
+  };
+
+  // 3 intersecting vertical star planes (0°, 60°, 120°), anchored strictly at y = 0..1
+  for (let i = 0; i < 3; i++) {
+    const ang = (i * Math.PI) / 3;
+    const dx = Math.cos(ang) * 0.5;
+    const dz = Math.sin(ang) * 0.5;
+    pushQuad([-dx, 0, -dz], [dx, 0, dz], [dx, 1.0, dz], [-dx, 1.0, -dz], 0, 0, 1, 1);
+  }
+
+  // 2 gently tilted horizontal canopy planes so aerial views show feathery foliage instead of thin X lines!
+  const canopyHeights = isPine ? [0.64, 0.82] : [0.36, 0.58];
+  const canopyRadii = isPine ? [0.46, 0.36] : [0.48, 0.38];
+  const vMin = isPine ? 0.44 : 0.16;
+  const vMax = isPine ? 0.96 : 0.86;
+  for (let c = 0; c < 2; c++) {
+    const y = canopyHeights[c];
+    const r = canopyRadii[c];
+    const tilt = c === 0 ? 0.08 : -0.08;
+    const yaw = c * 0.75;
+    const cs = Math.cos(yaw);
+    const sn = Math.sin(yaw);
+    const rotXZ = (lx: number, lz: number, ly: number): [number, number, number] => [
+      lx * cs - lz * sn,
+      ly,
+      lx * sn + lz * cs,
+    ];
+    pushQuad(
+      rotXZ(-r, -r, y - tilt),
+      rotXZ(r, -r, y + tilt),
+      rotXZ(r, r, y + tilt),
+      rotXZ(-r, r, y - tilt),
+      0.06,
+      vMin,
+      0.94,
+      vMax
+    );
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/**
+ * Satellite-Masked 3D Cape Canaveral Coastal Forest & Scrub (GPU-Instanced Botanical Cards, 2 draw calls!):
+ * - Reads actual RGB pixels of the 4K `cape_lz1_detail.jpg` orthophoto (span = 4,200 m) once on load
+ * - Places dense feathery Florida slash pines + ground-hugging saw-palmetto thickets STRICTLY on verified
+ *   foliage pixels (with 4-neighbor verification), keeping LZ-1, LZ-2, LC-14, roads, beach & Atlantic 100% clear!
+ * - Tints every tree from the exact satellite color beneath it so the 3D forest rises naturally out of the 4K map!
+ */
+const CapeForestInstances: React.FC<{
+  detailTex: THREE.Texture;
+  detailReady: boolean;
+  padX: number;
+  padZ: number;
+  shadowsEnabled: boolean;
+  quality: QualityPreset;
+}> = React.memo(({ detailTex, detailReady, padX, padZ, shadowsEnabled, quality }) => {
+  const scrubRef = useRef<THREE.InstancedMesh>(null);
+  const pineRef = useRef<THREE.InstancedMesh>(null);
+
+  const foliageMaps = useMemo(() => getFloridaFoliageTextures(), []);
+  const scrubGeo = useMemo(() => buildBotanicalFoliageGeo(false), []);
+  const pineGeo = useMemo(() => buildBotanicalFoliageGeo(true), []);
+
+  useEffect(() => {
+    return () => {
+      scrubGeo.dispose();
+      pineGeo.dispose();
+    };
+  }, [scrubGeo, pineGeo]);
+
+  const placements = useMemo<ForestPlacements | null>(() => {
+    const cached = cachedForestByQuality[quality];
+    if (cached) return cached;
+    if (!detailReady || !detailTex.image) return null;
+    const img = detailTex.image as HTMLImageElement | ImageBitmap;
+    if (!img || !('width' in img) || img.width < 64) return null;
+
+    const S = 384;
+    const canvas = document.createElement('canvas');
+    canvas.width = S;
+    canvas.height = S;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, S, S);
+    const data = ctx.getImageData(0, 0, S, S).data;
+
+    const isVegPixel = (px: number, py: number): boolean => {
+      if (px < 1 || py < 1 || px >= S - 1 || py >= S - 1) return false;
+      const idx = (py * S + px) * 4;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      // Strict empirical Cape Canaveral foliage classifier (catches dense coastal scrub + pines, zero ocean/surf/road/pad!)
+      return g > r + 4 && g > b + 9 && r >= b - 4 && lum >= 14 && lum <= 118;
+    };
+
+    const span = 4200.0;
+    const cellM = span / S;
+    const R_E = 6371000.0;
+    const flatR = 600.0;
+
+    let seed = 918273645;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    const maxScrub = quality === 'cinema' ? 3800 : 2000;
+    const maxPines = quality === 'cinema' ? 2200 : 1100;
+
+    const candidates: { x: number; z: number; r: number; g: number; b: number; dist: number; dense: boolean }[] = [];
+
+    for (let py = 2; py < S - 2; py++) {
+      for (let px = 2; px < S - 2; px++) {
+        if (!isVegPixel(px, py)) continue;
+        if (!isVegPixel(px - 1, py) || !isVegPixel(px + 1, py) || !isVegPixel(px, py - 1) || !isVegPixel(px, py + 1)) {
+          continue;
+        }
+        const relX = ((px + 0.5) / S - 0.5) * span;
+        const relZ = ((py + 0.5) / S - 0.5) * span;
+        const dist = Math.hypot(relX, relZ);
+        if (dist < 135 || dist > 1880) continue;
+
+        const idx = (py * S + px) * 4;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        candidates.push({ x: relX, z: relZ, r, g, b, dist, dense: lum < 74 });
+      }
+    }
+
+    // Shuffle so sampling is isotropic; bias retention strongly near LZ-1 for lush dense coastal treeline
+    for (let i = candidates.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      const tmp = candidates[i];
+      candidates[i] = candidates[j];
+      candidates[j] = tmp;
+    }
+
+    const scrubMatArr: number[] = [];
+    const scrubColArr: number[] = [];
+    const pineMatArr: number[] = [];
+    const pineColArr: number[] = [];
+
+    const dummy = new THREE.Object3D();
+    const colTmp = new THREE.Color();
+
+    let scrubCount = 0;
+    let pineCount = 0;
+
+    for (let i = 0; i < candidates.length && (scrubCount < maxScrub || pineCount < maxPines); i++) {
+      const c = candidates[i];
+      const keepProb = c.dist < 900 ? 0.96 : c.dist < 1420 ? 0.65 : 0.36;
+      if (rand() > keepProb) continue;
+
+      const jx = c.x + (rand() - 0.5) * cellM * 0.85;
+      const jz = c.z + (rand() - 0.5) * cellM * 0.85;
+      const d = Math.hypot(jx, jz);
+      const dCurve = Math.max(0, d - flatR);
+      const yDrop = dCurve > 0 ? Math.sqrt(Math.max(0, R_E * R_E - dCurve * dCurve)) - R_E : 0;
+
+      // Calibrated sunlit foliage tint: pineMap/scrubMap already carries internal AO & foliage value (~0.40 linear),
+      // so preserve exact satellite hue ratios while keeping linear reflectance matched to the 4K canopy underneath!
+      const jitterTint = 0.86 + rand() * 0.28;
+      const satGain = 1.45 * jitterTint;
+      colTmp.setRGB(
+        THREE.MathUtils.clamp((c.r / 255) * satGain, 0.18, 0.54),
+        THREE.MathUtils.clamp((c.g / 255) * satGain * 1.09, 0.26, 0.68),
+        THREE.MathUtils.clamp((c.b / 255) * satGain * 0.90, 0.14, 0.44)
+      );
+
+      if (c.dense && pineCount < maxPines && rand() < 0.42) {
+        // Tall Florida Slash Pine (8 m - 15.5 m tall, natural canopy width 6.5 m - 11.5 m)
+        const totalH = 8.2 + rand() * 7.4;
+        const width = totalH * (0.68 + rand() * 0.24);
+        dummy.position.set(jx, yDrop - 0.15, jz);
+        dummy.rotation.set((rand() - 0.5) * 0.04, rand() * Math.PI * 2, (rand() - 0.5) * 0.04);
+        dummy.scale.set(width, totalH, width);
+        dummy.updateMatrix();
+        for (let k = 0; k < 16; k++) pineMatArr.push(dummy.matrix.elements[k]);
+        pineColArr.push(colTmp.r, colTmp.g, colTmp.b);
+        pineCount++;
+      } else if (scrubCount < maxScrub) {
+        // Ground-hugging dense saw-palmetto / live-oak scrub cluster (3.2 m - 6.8 m tall, 6.5 m - 12.5 m wide)
+        const h = 3.2 + rand() * 3.6;
+        const w = 6.5 + rand() * 6.0;
+        dummy.position.set(jx, yDrop - 0.12, jz);
+        dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+        dummy.scale.set(w, h, w);
+        dummy.updateMatrix();
+        for (let k = 0; k < 16; k++) scrubMatArr.push(dummy.matrix.elements[k]);
+        scrubColArr.push(colTmp.r, colTmp.g, colTmp.b);
+        scrubCount++;
+      }
+    }
+
+    const built: ForestPlacements = {
+      scrubCount,
+      pineCount,
+      scrubMatrices: new Float32Array(scrubMatArr),
+      scrubColors: new Float32Array(scrubColArr),
+      pineMatrices: new Float32Array(pineMatArr),
+      pineColors: new Float32Array(pineColArr),
+    };
+    cachedForestByQuality[quality] = built;
+    return built;
+  }, [detailReady, detailTex, quality]);
+
+  useEffect(() => {
+    if (!placements) return;
+    const mat4 = new THREE.Matrix4();
+    const col = new THREE.Color();
+
+    if (scrubRef.current && placements.scrubCount > 0) {
+      for (let i = 0; i < placements.scrubCount; i++) {
+        mat4.fromArray(placements.scrubMatrices, i * 16);
+        scrubRef.current.setMatrixAt(i, mat4);
+        col.setRGB(
+          placements.scrubColors[i * 3],
+          placements.scrubColors[i * 3 + 1],
+          placements.scrubColors[i * 3 + 2]
+        );
+        scrubRef.current.setColorAt(i, col);
+      }
+      scrubRef.current.instanceMatrix.needsUpdate = true;
+      if (scrubRef.current.instanceColor) scrubRef.current.instanceColor.needsUpdate = true;
+    }
+
+    if (pineRef.current && placements.pineCount > 0) {
+      for (let i = 0; i < placements.pineCount; i++) {
+        mat4.fromArray(placements.pineMatrices, i * 16);
+        pineRef.current.setMatrixAt(i, mat4);
+        col.setRGB(
+          placements.pineColors[i * 3],
+          placements.pineColors[i * 3 + 1],
+          placements.pineColors[i * 3 + 2]
+        );
+        pineRef.current.setColorAt(i, col);
+      }
+      pineRef.current.instanceMatrix.needsUpdate = true;
+      if (pineRef.current.instanceColor) pineRef.current.instanceColor.needsUpdate = true;
+    }
+  }, [placements]);
+
+  if (!placements || (placements.scrubCount === 0 && placements.pineCount === 0)) return null;
+
+  return (
+    <group position={[padX, -0.45, padZ]}>
+      {placements.scrubCount > 0 && (
+        <instancedMesh
+          key={`scrub-${placements.scrubCount}`}
+          ref={scrubRef}
+          args={[scrubGeo, undefined, placements.scrubCount]}
+          receiveShadow={shadowsEnabled}
+          frustumCulled={false}
+        >
+          <meshStandardMaterial
+            map={foliageMaps.scrubMap}
+            alphaTest={0.44}
+            side={THREE.DoubleSide}
+            roughness={0.94}
+            metalness={0.0}
+          />
+        </instancedMesh>
+      )}
+      {placements.pineCount > 0 && (
+        <instancedMesh
+          key={`pine-${placements.pineCount}`}
+          ref={pineRef}
+          args={[pineGeo, undefined, placements.pineCount]}
+          receiveShadow={shadowsEnabled}
+          frustumCulled={false}
+        >
+          <meshStandardMaterial
+            map={foliageMaps.pineMap}
+            alphaTest={0.44}
+            side={THREE.DoubleSide}
+            roughness={0.92}
+            metalness={0.0}
+          />
+        </instancedMesh>
+      )}
+    </group>
+  );
+});
 
 export const EnvironmentWorld: React.FC<EnvironmentWorldProps> = React.memo(
   ({ site, sky, quality, shadowsEnabled, targetPad, isHopMission, frameRef, showEngineering, showMcBundle, mcData }) => {
@@ -684,6 +1104,17 @@ export const EnvironmentWorld: React.FC<EnvironmentWorldProps> = React.memo(
       if (site !== 'lz1') return null;
       return getCapeSatelliteTextures(gl.capabilities.getMaxAnisotropy());
     }, [site, gl]);
+
+    const [satReadyTick, setSatReadyTick] = useState(0);
+    useEffect(() => {
+      if (site !== 'lz1') return;
+      const bump = () => setSatReadyTick((v) => v + 1);
+      capeSatListeners.add(bump);
+      if (satTextures?.detailReady) bump();
+      return () => {
+        capeSatListeners.delete(bump);
+      };
+    }, [site, satTextures]);
 
     const satTintColor = useMemo(() => {
       if (sky === 'day') return new THREE.Color(1.22, 1.20, 1.16);
@@ -735,7 +1166,8 @@ export const EnvironmentWorld: React.FC<EnvironmentWorldProps> = React.memo(
         uStratosphere: { value: 0 },
         uAmbientLight: { value: sky === 'night' ? 0.16 : sky === 'day' ? 0.56 : 0.34 },
         uSatTint: { value: satTintColor.clone() },
-        uSatLoaded: { value: satTextures && satTextures.loadedCount >= 4 ? 1.0 : 0.0 },
+        uSatLoaded: { value: satTextures && satTextures.loadedCount >= 5 ? 1.0 : 0.0 },
+        uSatUltra: { value: satTextures?.ultra ?? getFallbackSatTexture() },
         uSatDetail: { value: satTextures?.detail ?? getFallbackSatTexture() },
         uSatMid: { value: satTextures?.mid ?? getFallbackSatTexture() },
         uSatOrbital: { value: satTextures?.orbital ?? getFallbackSatTexture() },
@@ -818,11 +1250,12 @@ export const EnvironmentWorld: React.FC<EnvironmentWorldProps> = React.memo(
           sky === 'night' ? 0.16 : sky === 'day' ? 0.56 : 0.34;
         outerGroundMatRef.current.uniforms.uSatTint.value.copy(satTintColor);
         if (satTextures) {
+          outerGroundMatRef.current.uniforms.uSatUltra.value = satTextures.ultra;
           outerGroundMatRef.current.uniforms.uSatDetail.value = satTextures.detail;
           outerGroundMatRef.current.uniforms.uSatMid.value = satTextures.mid;
           outerGroundMatRef.current.uniforms.uSatOrbital.value = satTextures.orbital;
           outerGroundMatRef.current.uniforms.uSatFlorida.value = satTextures.florida;
-          outerGroundMatRef.current.uniforms.uSatLoaded.value = satTextures.loadedCount >= 4 ? 1.0 : 0.0;
+          outerGroundMatRef.current.uniforms.uSatLoaded.value = satTextures.loadedCount >= 5 ? 1.0 : 0.0;
         }
         outerGroundMatRef.current.uniforms.uPadCenter.value.set(pad3.x, pad3.z);
         if (frame && frame.truth.throttle > 0.02) {
@@ -909,8 +1342,8 @@ export const EnvironmentWorld: React.FC<EnvironmentWorldProps> = React.memo(
           intensity={cfg.sunIntensity}
           color={cfg.sunColor}
           castShadow={shadowsEnabled && quality !== 'performance'}
-          shadow-mapSize-width={quality === 'cinema' ? 2048 : 1024}
-          shadow-mapSize-height={quality === 'cinema' ? 2048 : 1024}
+          shadow-mapSize-width={quality === 'cinema' ? 4096 : 2048}
+          shadow-mapSize-height={quality === 'cinema' ? 4096 : 2048}
           shadow-camera-far={1600}
           shadow-camera-left={-95}
           shadow-camera-right={95}
@@ -1037,9 +1470,9 @@ export const EnvironmentWorld: React.FC<EnvironmentWorldProps> = React.memo(
             </group>
           </group>
         ) : (
-          /* ===================== SITE 2: REAL 4-LAYER CURVED-EARTH SATELLITE CAPE CANAVERAL & FLORIDA ===================== */
+          /* ===================== SITE 2: REAL 5-LAYER 4K CURVED-EARTH SATELLITE CAPE CANAVERAL & FLORIDA ===================== */
           <group key="site-lz1">
-            {/* True spherical WGS-84 curved Earth (1,150 km radius, 4 real satellite layers -> razor-sharp real horizon, ZERO fog!) */}
+            {/* True spherical WGS-84 curved Earth (1,150 km radius, 5x 4K satellite layers -> 26 cm/px at LZ-1, ZERO fog!) */}
             <mesh key="cape-mesh" ref={outerGroundMeshRef} geometry={curvedEarthGeo} position={[pad3.x, -0.45, pad3.z]} frustumCulled={false}>
               <shaderMaterial
                 key="cape-mat"
@@ -1049,6 +1482,18 @@ export const EnvironmentWorld: React.FC<EnvironmentWorldProps> = React.memo(
                 uniforms={outerGroundUniforms}
               />
             </mesh>
+
+            {/* Satellite-masked 3D Cape Canaveral coastal slash pines & scrub (strictly on real foliage pixels!) */}
+            {quality !== 'performance' && satTextures && satReadyTick >= 0 && (
+              <CapeForestInstances
+                detailTex={satTextures.detail}
+                detailReady={satTextures.detailReady}
+                padX={pad3.x}
+                padZ={pad3.z}
+                shadowsEnabled={shadowsEnabled}
+                quality={quality}
+              />
+            )}
 
             {/* Dedicated Hop Launch Pad at Origin (0,0) when Target Pad is offset */}
             {isHopMission && (Math.abs(pad3.x) > 10 || Math.abs(pad3.z) > 10) && (
@@ -1082,51 +1527,39 @@ export const EnvironmentWorld: React.FC<EnvironmentWorldProps> = React.memo(
             )}
 
             <group position={[pad3.x, 0, pad3.z]}>
-              {/* Real SpaceX LZ-1 86m Concrete Pad (exact diameter aligned to real Esri satellite orthophoto!) */}
-              <mesh position={[0, -0.26, 0]} receiveShadow>
-                <cylinderGeometry args={[46, 48, 0.28, 48]} />
+              {/* Real SpaceX LZ-1 85m Sunlit Concrete Pad seamlessly bevelled into the 26 cm/px crushed-limestone apron */}
+              <mesh position={[0, -0.24, 0]} receiveShadow>
+                <cylinderGeometry args={[42.6, 46.2, 0.44, 96]} />
                 <meshStandardMaterial
                   map={apronTex?.map}
                   roughnessMap={apronTex?.roughnessMap}
                   bumpMap={apronTex?.bumpMap}
                   bumpScale={0.04}
-                  color="#9ca3af"
-                  roughness={0.92}
-                  metalness={0.06}
-                />
-              </mesh>
-              <mesh position={[0, -0.14, 0]} receiveShadow>
-                <cylinderGeometry args={[42, 43, 0.28, 48]} />
-                <meshStandardMaterial
-                  map={apronTex?.map}
-                  roughnessMap={apronTex?.roughnessMap}
-                  bumpMap={apronTex?.bumpMap}
-                  bumpScale={0.04}
-                  color="#cbd5e1"
-                  roughness={0.9}
-                  metalness={0.06}
+                  color="#d4ccb8"
+                  roughness={0.94}
+                  metalness={0.03}
                 />
               </mesh>
               {lz1Tex && (
-                <mesh position={[0, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-                  <circleGeometry args={[42, 64]} />
+                <mesh position={[0, 0.015, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+                  <circleGeometry args={[42.6, 96]} />
                   <meshStandardMaterial
                     map={lz1Tex.map}
                     roughnessMap={lz1Tex.roughnessMap}
                     bumpMap={lz1Tex.bumpMap}
-                    bumpScale={0.06}
-                    roughness={0.9}
-                    metalness={0.08}
+                    bumpScale={0.05}
+                    roughness={0.92}
+                    metalness={0.04}
                     polygonOffset
                     polygonOffsetFactor={-2}
                   />
                 </mesh>
               )}
-              {/* Perimeter Lightning Protection Towers around LZ-1 */}
+              {/* Perimeter Lightning Protection Towers around LZ-1 (r = 68 m at cardinal azimuths — clear of Pont camera!) */}
               {[0, 1, 2, 3].map((idx) => {
-                const a = (idx * Math.PI) / 2 + Math.PI / 4;
-                const px = Math.cos(a) * 52;
-                const pz = Math.sin(a) * 52;
+                const a = (idx * Math.PI) / 2 + 0.08;
+                const px = Math.cos(a) * 68;
+                const pz = Math.sin(a) * 68;
                 return (
                   <group key={idx} position={[px, 0, pz]}>
                     <mesh position={[0, 16, 0]} castShadow>

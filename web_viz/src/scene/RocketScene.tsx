@@ -38,6 +38,7 @@ export interface RocketSceneProps {
   playbackRef: React.MutableRefObject<PlaybackEngineState>;
   audioRef: React.MutableRefObject<RocketAudioEngine | null>;
   onReplayUiSync: (index: number, finished: boolean) => void;
+  onLiveUiSync?: (index: number, renderTime: number) => void;
   compareTrail?: Vec3Tuple[];
   vehicle: VehicleMeta;
   targetPad: Vec3Tuple;
@@ -81,6 +82,7 @@ const SceneAnimator: React.FC<{
   playbackRef: React.MutableRefObject<PlaybackEngineState>;
   audioRef: React.MutableRefObject<RocketAudioEngine | null>;
   onReplayUiSync: (index: number, finished: boolean) => void;
+  onLiveUiSync?: (index: number, renderTime: number) => void;
   jitterBufferMs: number;
   hudRefreshHz: number;
   fpsMonitorEnabled: boolean;
@@ -90,6 +92,7 @@ const SceneAnimator: React.FC<{
   playbackRef,
   audioRef,
   onReplayUiSync,
+  onLiveUiSync,
   jitterBufferMs,
   hudRefreshHz,
   fpsMonitorEnabled,
@@ -151,6 +154,14 @@ const SceneAnimator: React.FC<{
             pb.liveRenderTime = firstT;
             pb.liveClockStarted = true;
           }
+          if (onLiveUiSync) {
+            const uiIntervalMs = Math.max(45, 1000 / Math.max(4, hudRefreshHz));
+            const now = performance.now();
+            if (now - lastUiSyncMs.current >= uiIntervalMs) {
+              lastUiSyncMs.current = now;
+              onLiveUiSync(0, q[0].t);
+            }
+          }
         } else {
           if (pb.isPlaying || (pb.liveEnded && pb.liveRenderTime < latestT)) {
             const bufferAhead = latestT - pb.liveRenderTime;
@@ -164,6 +175,14 @@ const SceneAnimator: React.FC<{
           }
           const sampled = sampleFramesAtTime(q, pb.liveRenderTime);
           frameRef.current = sampled.frame;
+          if (onLiveUiSync) {
+            const uiIntervalMs = Math.max(45, 1000 / Math.max(4, hudRefreshHz));
+            const now = performance.now();
+            if (now - lastUiSyncMs.current >= uiIntervalMs) {
+              lastUiSyncMs.current = now;
+              onLiveUiSync(sampled.index, pb.liveRenderTime);
+            }
+          }
         }
       }
     }
@@ -886,6 +905,7 @@ export const RocketScene: React.FC<RocketSceneProps> = React.memo(
     playbackRef,
     audioRef,
     onReplayUiSync,
+    onLiveUiSync,
     compareTrail,
     vehicle,
     targetPad,
@@ -988,6 +1008,7 @@ export const RocketScene: React.FC<RocketSceneProps> = React.memo(
           playbackRef={playbackRef}
           audioRef={audioRef}
           onReplayUiSync={onReplayUiSync}
+          onLiveUiSync={onLiveUiSync}
           jitterBufferMs={jitterBufferMs}
           hudRefreshHz={hudRefreshHz}
           fpsMonitorEnabled={fpsMonitorEnabled}
